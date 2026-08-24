@@ -219,7 +219,8 @@ func (d *decoder) ancillary(typ uint32, p []byte) {
 
 	case chunksRGB:
 		if len(p) == 1 && p[0] <= byte(AbsoluteColorimetric) {
-			m.RenderingIntent = new(RenderingIntent(p[0]))
+			intent := RenderingIntent(p[0])
+			m.RenderingIntent = &intent
 
 			return
 		}

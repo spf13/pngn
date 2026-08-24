@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go-version: [1.27.x]
+        go-version: [1.25.x, 1.27.x]
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
@@ -28,7 +28,15 @@ jobs:
     - name: Test noasm
       if: matrix.os == 'ubuntu-latest'
       run: go test -tags noasm ./...
-    - name: Vet arm64, riscv64 and 386
+    - name: Build arm64, riscv64, 386, arm and mips
+      if: matrix.os == 'ubuntu-latest'
+      run: |
+        GOARCH=arm64 go build ./...
+        GOARCH=riscv64 GORISCV64=rva23u64 go build ./...
+        GOARCH=386 go build ./...
+        GOARCH=arm go build ./...
+        GOARCH=mips go build ./...
+    - name: Vet arm64, riscv64, 386, arm and mips
       if: matrix.os == 'ubuntu-latest'
       run: |
         GOARCH=arm64 go vet ./...
