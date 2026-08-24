@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -907,4 +908,146 @@ func FuzzDecodeConfig(f *testing.F) {
 			t.Fatal("no color model")
 		}
 	})
+}
+
+// TestSumKernels proves the vector sums bit-identical to the scalar reference.
+func TestSumKernels(t *testing.T) {
+	defer restoreTier()
+
+	for _, tier := range simdTiers() {
+		setTier(tier)
+		t.Run(tier, func(t *testing.T) { testSumKernels(t, tier) })
+	}
+}
+
+func testSumKernels(t *testing.T, tier string) {
+	a := make([]byte, 256*256)
+	b := make([]byte, 256*256)
+
+	for i := range a {
+		a[i] = byte(i >> 8)
+		b[i] = byte(i)
+	}
+
+	for _, n := range []int{0, 1, 2, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 255, 256, 1000, 4096, 65536} {
+		if n > len(a) {
+			continue
+		}
+
+		for _, off := range []int{0, 1, 3, 7} {
+			if off+n > len(a) {
+				continue
+			}
+
+			p, q := a[off:off+n], b[off:off+n]
+
+			if got, want := sumNone(p, math.MaxInt), sumAbsScalar(p); got != want {
+				t.Fatalf("sumNone(%d bytes at %d) = %d, want %d", n, off, got, want)
+			}
+
+			if got, want := sumUp(p, q, math.MaxInt), sumDiffScalar(p, q); got != want {
+				t.Fatalf("sumUp(%d bytes at %d) = %d, want %d", n, off, got, want)
+			}
+
+			for _, bpp := range []int{1, 2, 3, 4, 6, 8} {
+				if got, want := sumSub(p, bpp, math.MaxInt), subScalar(p, bpp); got != want {
+					t.Fatalf("sumSub(%d bytes at %d, bpp %d) = %d, want %d", n, off, bpp, got, want)
+				}
+
+				if got, want := sumAverage(p, q, bpp, math.MaxInt), avgScalar(p, q, bpp); got != want {
+					t.Fatalf("sumAverage(%d bytes at %d, bpp %d) = %d, want %d", n, off, bpp, got, want)
+				}
+			}
+		}
+	}
+
+	big := bytes.Repeat([]byte{128}, 1<<20)
+	if got, want := sumNone(big, math.MaxInt), 128*len(big); got != want {
+		t.Fatalf("sumNone of %d saturated bytes = %d, want %d", len(big), got, want)
+	}
+
+	// Without this the whole test would pass by never reaching the assembly.
+	for _, k := range []int{
+		second(sumAbsKernel(big)),
+		second(sumDiffKernel(big, big)),
+		second(sumAvgKernel(big, big, big)),
+	} {
+		if hasKernel(tier) != (k > 0) {
+			t.Fatalf("tier %s took %d bytes", tier, k)
+		}
+	}
+}
+
+func second(_ uint64, n int) int { return n }
+
+// avgScalar is sumAverage with no kernel and no early-out.
+func avgScalar(cur, prev []byte, bpp int) int {
+	n := min(bpp, len(cur))
+	sum := 0
+
+	for i := range n {
+		sum += abs8(cur[i] - prev[i]/2)
+	}
+
+	for i := n; i < len(cur); i++ {
+		sum += abs8(cur[i] - byte((int(cur[i-bpp])+int(prev[i]))/2))
+	}
+
+	return sum
+}
+
+// subScalar is sumSub with no kernel and no early-out.
+func subScalar(cur []byte, bpp int) int {
+	n := min(bpp, len(cur))
+	sum := sumAbsScalar(cur[:n])
+
+	for i := n; i < len(cur); i++ {
+		sum += abs8(cur[i] - cur[i-bpp])
+	}
+
+	return sum
+}
+
+func TestSumKernelsRandom(t *testing.T) {
+	defer restoreTier()
+
+	for _, tier := range simdTiers() {
+		setTier(tier)
+		t.Run(tier, testSumKernelsRandom)
+	}
+}
+
+func testSumKernelsRandom(t *testing.T) {
+	r := rand.NewChaCha8([32]byte{11})
+
+	a := make([]byte, 4099)
+	b := make([]byte, 4099)
+
+	for range 200 {
+		for i := range a {
+			a[i] = byte(r.Uint64())
+			b[i] = byte(r.Uint64())
+		}
+
+		n := int(r.Uint64() % uint64(len(a)+1))
+		p, q := a[:n], b[:n]
+
+		if got, want := sumNone(p, math.MaxInt), sumAbsScalar(p); got != want {
+			t.Fatalf("sumNone(%d) = %d, want %d", n, got, want)
+		}
+
+		if got, want := sumUp(p, q, math.MaxInt), sumDiffScalar(p, q); got != want {
+			t.Fatalf("sumUp(%d) = %d, want %d", n, got, want)
+		}
+
+		for _, bpp := range []int{1, 3, 4, 8} {
+			if got, want := sumSub(p, bpp, math.MaxInt), subScalar(p, bpp); got != want {
+				t.Fatalf("sumSub(%d, bpp %d) = %d, want %d", n, bpp, got, want)
+			}
+
+			if got, want := sumAverage(p, q, bpp, math.MaxInt), avgScalar(p, q, bpp); got != want {
+				t.Fatalf("sumAverage(%d, bpp %d) = %d, want %d", n, bpp, got, want)
+			}
+		}
+	}
 }

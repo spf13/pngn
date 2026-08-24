@@ -135,6 +135,10 @@ func chooseFilter(method FilterMethod, cur, prev []byte, bpp int) byte {
 }
 
 func sumNone(cur []byte, limit int) int {
+	if s, n := sumAbsKernel(cur); n > 0 {
+		return int(s) + sumAbsScalar(cur[n:])
+	}
+
 	sum := 0
 
 	for _, v := range cur {
@@ -149,6 +153,12 @@ func sumNone(cur []byte, limit int) int {
 
 func sumSub(cur []byte, bpp, limit int) int {
 	n := min(bpp, len(cur))
+
+	if len(cur) > n {
+		if s, k := sumDiffKernel(cur[n:], cur); k > 0 {
+			return sumAbsScalar(cur[:n]) + int(s) + sumDiffScalar(cur[n+k:], cur[k:])
+		}
+	}
 
 	sum := 0
 
@@ -167,6 +177,10 @@ func sumSub(cur []byte, bpp, limit int) int {
 }
 
 func sumUp(cur, prev []byte, limit int) int {
+	if s, n := sumDiffKernel(cur, prev); n > 0 {
+		return int(s) + sumDiffScalar(cur[n:], prev[n:])
+	}
+
 	sum := 0
 
 	for i, v := range cur {
@@ -181,6 +195,14 @@ func sumUp(cur, prev []byte, limit int) int {
 
 func sumAverage(cur, prev []byte, bpp, limit int) int {
 	n := min(bpp, len(cur))
+
+	if len(cur) > n {
+		if s, k := sumAvgKernel(cur[n:], cur, prev[n:]); k > 0 {
+			return avgHead(cur, prev, n) + int(s) +
+				sumAvgScalar(cur[n+k:], cur[k:], prev[n+k:])
+		}
+	}
+
 	sum := 0
 
 	for i := range n {
@@ -192,6 +214,18 @@ func sumAverage(cur, prev []byte, bpp, limit int) int {
 		if sum >= limit {
 			return sum
 		}
+	}
+
+	return sum
+}
+
+// avgHead is the first bpp bytes of an Average row, where the left neighbour
+// is zero.
+func avgHead(cur, prev []byte, n int) int {
+	sum := 0
+
+	for i := range n {
+		sum += abs8(cur[i] - prev[i]/2)
 	}
 
 	return sum
