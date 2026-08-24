@@ -1058,81 +1058,139 @@ func subScalar(cur []byte, bpp int) int {
 	return sum
 }
 
-// TestUnfilterPaeth proves the reconstruction kernel bit-identical to the
-// scalar loop it replaces.
-func TestUnfilterPaeth(t *testing.T) {
+// TestUnfilter proves the reconstruction kernels bit-identical to the scalar
+// loops they replace.
+func TestUnfilter(t *testing.T) {
 	defer restoreTier()
 
 	for _, tier := range simdTiers() {
 		setTier(tier)
-		t.Run(tier, func(t *testing.T) { testUnfilterPaeth(t, tier) })
+		t.Run(tier, func(t *testing.T) { testUnfilter(t, tier) })
 	}
 }
 
-func testUnfilterPaeth(t *testing.T, tier string) {
+func testUnfilter(t *testing.T, tier string) {
 	r := rand.NewChaCha8([32]byte{23})
 
-	for _, bpp := range []int{1, 2, 3, 4, 6, 8} {
-		for _, pixels := range []int{0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 17, 100, 511} {
-			cur := make([]byte, pixels*bpp)
-			prev := make([]byte, len(cur))
+	for _, ft := range []byte{ftSub, ftUp, ftAverage, ftPaeth} {
+		for _, bpp := range []int{1, 2, 3, 4, 6, 8} {
+			for _, pixels := range []int{0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 17, 100, 511} {
+				cur := make([]byte, pixels*bpp)
+				prev := make([]byte, len(cur))
 
-			for i := range cur {
-				cur[i], prev[i] = byte(r.Uint64()), byte(r.Uint64())
-			}
+				for i := range cur {
+					cur[i], prev[i] = byte(r.Uint64()), byte(r.Uint64())
+				}
 
-			want := slices.Clone(cur)
-			paethRow(want, prev, bpp)
+				want := slices.Clone(cur)
+				unfilterRow(ft, want, prev, bpp)
 
-			got := slices.Clone(cur)
-			if err := unfilter(ftPaeth, got, prev, bpp); err != nil {
-				t.Fatalf("bpp %d, %d pixels: %v", bpp, pixels, err)
-			}
-
-			if !bytes.Equal(got, want) {
-				t.Fatalf("bpp %d, %d pixels: got %v, want %v", bpp, pixels, got, want)
+				got := unfilterGuarded(t, ft, cur, prev, bpp)
+				if !bytes.Equal(got, want) {
+					t.Fatalf("filter %d, bpp %d, %d pixels: got %v, want %v", ft, bpp, pixels, got, want)
+				}
 			}
 		}
 	}
 
 	// Every byte value in each of the three neighbour positions.
-	for _, bpp := range []int{3, 4, 6, 8} {
-		cur := make([]byte, 256*bpp)
-		prev := make([]byte, len(cur))
+	for _, ft := range []byte{ftSub, ftUp, ftAverage, ftPaeth} {
+		for _, bpp := range []int{3, 4, 6, 8} {
+			cur := make([]byte, 256*bpp)
+			prev := make([]byte, len(cur))
 
-		for v := range 256 {
-			for i := range cur {
-				cur[i], prev[i] = byte(i+v), byte(i*7+v)
-			}
+			for v := range 256 {
+				for i := range cur {
+					cur[i], prev[i] = byte(i+v), byte(i*7+v)
+				}
 
-			want := slices.Clone(cur)
-			paethRow(want, prev, bpp)
+				want := slices.Clone(cur)
+				unfilterRow(ft, want, prev, bpp)
 
-			got := slices.Clone(cur)
-			if err := unfilter(ftPaeth, got, prev, bpp); err != nil {
-				t.Fatal(err)
-			}
-
-			if !bytes.Equal(got, want) {
-				t.Fatalf("bpp %d, seed %d: rows differ", bpp, v)
+				got := unfilterGuarded(t, ft, cur, prev, bpp)
+				if !bytes.Equal(got, want) {
+					t.Fatalf("filter %d, bpp %d, seed %d: rows differ", ft, bpp, v)
+				}
 			}
 		}
 	}
 
 	row := make([]byte, 4096)
-	if k := unfilterPaethKernel(row, row, 4); hasBaseKernel() != (k > 0) {
-		t.Fatalf("tier %s took %d bytes", tier, k)
+
+	for _, k := range []int{
+		unfilterPaethKernel(row, row, 4),
+		unfilterAvgKernel(row, row, 4),
+		unfilterSubKernel(row, 4),
+		unfilterUpKernel(row, row),
+	} {
+		if hasBaseKernel() != (k > 0) {
+			t.Fatalf("tier %s took %d bytes", tier, k)
+		}
 	}
 }
 
-// paethRow is the Paeth reconstruction with no kernel.
-func paethRow(cur, prev []byte, bpp int) {
-	for i := 0; i < bpp && i < len(cur); i++ {
-		cur[i] += prev[i]
+// unfilterGuarded reconstructs one row with a guard after it and after prev,
+// and fails if a kernel wrote outside the row it was given.
+func unfilterGuarded(t *testing.T, ft byte, cur, prev []byte, bpp int) []byte {
+	t.Helper()
+
+	const guard = 64
+
+	row := make([]byte, len(cur)+guard)
+	copy(row, cur)
+
+	above := make([]byte, len(prev)+guard)
+	copy(above, prev)
+
+	for i := range guard {
+		row[len(cur)+i], above[len(prev)+i] = 0xA5, 0x5A
 	}
 
-	for i := bpp; i < len(cur); i++ {
-		cur[i] += paethRef(cur[i-bpp], prev[i], prev[i-bpp])
+	if err := unfilter(ft, row[:len(cur)], above[:len(prev)], bpp); err != nil {
+		t.Fatalf("filter %d, bpp %d, %d bytes: %v", ft, bpp, len(cur), err)
+	}
+
+	for i := range guard {
+		if row[len(cur)+i] != 0xA5 || above[len(prev)+i] != 0x5A {
+			t.Fatalf("filter %d, bpp %d, %d bytes: wrote past the row", ft, bpp, len(cur))
+		}
+	}
+
+	return row[:len(cur)]
+}
+
+// unfilterRow is unfilter with no kernel.
+func unfilterRow(ft byte, cur, prev []byte, bpp int) {
+	head := min(bpp, len(cur))
+
+	switch ft {
+	case ftSub:
+		for i := bpp; i < len(cur); i++ {
+			cur[i] += cur[i-bpp]
+		}
+
+	case ftUp:
+		for i := range cur {
+			cur[i] += prev[i]
+		}
+
+	case ftAverage:
+		for i := range head {
+			cur[i] += prev[i] / 2
+		}
+
+		for i := bpp; i < len(cur); i++ {
+			cur[i] += byte((int(cur[i-bpp]) + int(prev[i])) / 2)
+		}
+
+	case ftPaeth:
+		for i := range head {
+			cur[i] += prev[i]
+		}
+
+		for i := bpp; i < len(cur); i++ {
+			cur[i] += paethRef(cur[i-bpp], prev[i], prev[i-bpp])
+		}
 	}
 }
 

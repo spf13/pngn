@@ -18,21 +18,27 @@ func unfilter(ft byte, cur, prev []byte, bpp int) error {
 	case ftNone:
 
 	case ftSub:
-		for i := bpp; i < len(cur); i++ {
+		i := max(unfilterSubKernel(cur, bpp), bpp)
+
+		for ; i < len(cur); i++ {
 			cur[i] += cur[i-bpp]
 		}
 
 	case ftUp:
-		for i, b := range prev {
-			cur[i] += b
+		i := unfilterUpKernel(cur, prev)
+
+		for ; i < len(cur); i++ {
+			cur[i] += prev[i]
 		}
 
 	case ftAverage:
-		for i := range bpp {
+		i := unfilterAvgKernel(cur, prev, bpp)
+
+		for ; i < bpp && i < len(cur); i++ {
 			cur[i] += prev[i] / 2
 		}
 
-		for i := bpp; i < len(cur); i++ {
+		for ; i < len(cur); i++ {
 			cur[i] += byte((int(cur[i-bpp]) + int(prev[i])) / 2)
 		}
 

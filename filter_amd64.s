@@ -126,3 +126,245 @@ loop:
 done:
 	MOVQ AX, ret+48(FP)
 	RET
+
+// unfilterUpSSE adds prev into cur over whole sixteen byte blocks. Up has no
+// horizontal dependency, so it runs at the full register width.
+TEXT ·unfilterUpSSE(SB), NOSPLIT, $0-56
+	MOVQ cur_base+0(FP), SI
+	MOVQ cur_len+8(FP), CX
+	MOVQ prev_base+24(FP), BX
+	XORQ AX, AX
+	ANDQ $-16, CX
+	JZ   done
+
+loop:
+	MOVOU (SI)(AX*1), X0
+	MOVOU (BX)(AX*1), X1
+	PADDB X1, X0
+	MOVOU X0, (SI)(AX*1)
+	ADDQ  $16, AX
+	CMPQ  AX, CX
+	JB    loop
+
+done:
+	MOVQ AX, ret+48(FP)
+	RET
+
+// unfilterUpAVX2 is unfilterUpSSE over thirty-two byte blocks.
+TEXT ·unfilterUpAVX2(SB), NOSPLIT, $0-56
+	MOVQ cur_base+0(FP), SI
+	MOVQ cur_len+8(FP), CX
+	MOVQ prev_base+24(FP), BX
+	XORQ AX, AX
+	ANDQ $-32, CX
+	JZ   done
+
+loop:
+	VMOVDQU (SI)(AX*1), Y0
+	VMOVDQU (BX)(AX*1), Y1
+	VPADDB  Y1, Y0, Y0
+	VMOVDQU Y0, (SI)(AX*1)
+	ADDQ    $32, AX
+	CMPQ    AX, CX
+	JB      loop
+
+	VZEROUPPER
+
+done:
+	MOVQ AX, ret+48(FP)
+	RET
+
+DATA upOnes<>+0(SB)/8, $0x0101010101010101
+DATA upOnes<>+8(SB)/8, $0x0101010101010101
+GLOBL upOnes<>(SB), RODATA|NOPTR, $16
+
+// One pixel of an Average row. X0 is the pixel to the left after
+// reconstruction, X2 the one above and X3 the row's own bytes. PAVGB rounds up,
+// so the low bit of a xor b comes back off. Nothing widens: the predictor fits
+// a byte.
+#define AVG \
+	MOVOU X0, X4 \
+	PAVGB X2, X4 \
+	MOVOU X0, X5 \
+	PXOR  X2, X5 \
+	PAND  X7, X5 \
+	PSUBB X5, X4 \
+	PADDB X4, X3 \
+	MOVOU X3, X0
+
+#define AVGHEAD(sub) \
+	MOVQ cur_base+0(FP), SI   \
+	MOVQ cur_len+8(FP), CX    \
+	MOVQ prev_base+24(FP), BX \
+	XORQ AX, AX               \
+	PXOR X0, X0               \
+	MOVOU upOnes<>(SB), X7    \
+	SUBQ sub, CX
+
+// unfilterAvg4SSE reconstructs whole pixels of a four byte per pixel Average
+// row and returns how many bytes it wrote. Starting with a zero makes the first
+// pixel the half of prev the specification asks for.
+TEXT ·unfilterAvg4SSE(SB), NOSPLIT, $0-56
+	AVGHEAD($4)
+	JB done
+
+loop:
+	MOVL (BX)(AX*1), X2
+	MOVL (SI)(AX*1), X3
+	AVG
+	MOVL X3, (SI)(AX*1)
+	ADDQ $4, AX
+	CMPQ AX, CX
+	JBE  loop
+
+done:
+	MOVQ AX, ret+48(FP)
+	RET
+
+// unfilterAvg3SSE is unfilterAvg4SSE at three bytes per pixel.
+TEXT ·unfilterAvg3SSE(SB), NOSPLIT, $0-56
+	AVGHEAD($4)
+	JB done
+
+loop:
+	MOVL (BX)(AX*1), X2
+	MOVL (SI)(AX*1), X3
+	AVG
+	MOVL X3, DX
+	MOVW DX, (SI)(AX*1)
+	SHRL $16, DX
+	MOVB DX, 2(SI)(AX*1)
+	ADDQ $3, AX
+	CMPQ AX, CX
+	JBE  loop
+
+done:
+	MOVQ AX, ret+48(FP)
+	RET
+
+// unfilterAvg8SSE is the sixteen bit form.
+TEXT ·unfilterAvg8SSE(SB), NOSPLIT, $0-56
+	AVGHEAD($8)
+	JB done
+
+loop:
+	MOVQ (BX)(AX*1), X2
+	MOVQ (SI)(AX*1), X3
+	AVG
+	MOVQ X3, (SI)(AX*1)
+	ADDQ $8, AX
+	CMPQ AX, CX
+	JBE  loop
+
+done:
+	MOVQ AX, ret+48(FP)
+	RET
+
+// unfilterAvg6SSE is unfilterAvg8SSE at six bytes per pixel.
+TEXT ·unfilterAvg6SSE(SB), NOSPLIT, $0-56
+	AVGHEAD($8)
+	JB done
+
+loop:
+	MOVQ (BX)(AX*1), X2
+	MOVQ (SI)(AX*1), X3
+	AVG
+	MOVQ X3, DX
+	MOVL DX, (SI)(AX*1)
+	SHRQ $32, DX
+	MOVW DX, 4(SI)(AX*1)
+	ADDQ $6, AX
+	CMPQ AX, CX
+	JBE  loop
+
+done:
+	MOVQ AX, ret+48(FP)
+	RET
+
+// One pixel of a Sub row. X0 is the pixel to the left after reconstruction and
+// X3 the row's own bytes. Nothing widens and prev is not read at all.
+#define SUBPIX \
+	PADDB X0, X3 \
+	MOVOU X3, X0
+
+#define SUBHEAD(sub) \
+	MOVQ cur_base+0(FP), SI \
+	MOVQ cur_len+8(FP), CX  \
+	XORQ AX, AX             \
+	PXOR X0, X0             \
+	SUBQ sub, CX
+
+// unfilterSub4SSE reconstructs whole pixels of a four byte per pixel Sub row
+// and returns how many bytes it wrote.
+TEXT ·unfilterSub4SSE(SB), NOSPLIT, $0-32
+	SUBHEAD($4)
+	JB done
+
+loop:
+	MOVL (SI)(AX*1), X3
+	SUBPIX
+	MOVL X3, (SI)(AX*1)
+	ADDQ $4, AX
+	CMPQ AX, CX
+	JBE  loop
+
+done:
+	MOVQ AX, ret+24(FP)
+	RET
+
+// unfilterSub3SSE is unfilterSub4SSE at three bytes per pixel.
+TEXT ·unfilterSub3SSE(SB), NOSPLIT, $0-32
+	SUBHEAD($4)
+	JB done
+
+loop:
+	MOVL (SI)(AX*1), X3
+	SUBPIX
+	MOVL X3, DX
+	MOVW DX, (SI)(AX*1)
+	SHRL $16, DX
+	MOVB DX, 2(SI)(AX*1)
+	ADDQ $3, AX
+	CMPQ AX, CX
+	JBE  loop
+
+done:
+	MOVQ AX, ret+24(FP)
+	RET
+
+// unfilterSub8SSE is the sixteen bit form.
+TEXT ·unfilterSub8SSE(SB), NOSPLIT, $0-32
+	SUBHEAD($8)
+	JB done
+
+loop:
+	MOVQ (SI)(AX*1), X3
+	SUBPIX
+	MOVQ X3, (SI)(AX*1)
+	ADDQ $8, AX
+	CMPQ AX, CX
+	JBE  loop
+
+done:
+	MOVQ AX, ret+24(FP)
+	RET
+
+// unfilterSub6SSE is unfilterSub8SSE at six bytes per pixel.
+TEXT ·unfilterSub6SSE(SB), NOSPLIT, $0-32
+	SUBHEAD($8)
+	JB done
+
+loop:
+	MOVQ (SI)(AX*1), X3
+	SUBPIX
+	MOVQ X3, DX
+	MOVL DX, (SI)(AX*1)
+	SHRQ $32, DX
+	MOVW DX, 4(SI)(AX*1)
+	ADDQ $6, AX
+	CMPQ AX, CX
+	JBE  loop
+
+done:
+	MOVQ AX, ret+24(FP)
+	RET

@@ -3,3 +3,9 @@
 package pngn
 
 func unfilterPaethKernel([]byte, []byte, int) int { return 0 }
+
+func unfilterUpKernel([]byte, []byte) int { return 0 }
+
+func unfilterAvgKernel([]byte, []byte, int) int { return 0 }
+
+func unfilterSubKernel([]byte, int) int { return 0 }

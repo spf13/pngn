@@ -98,3 +98,172 @@ loop:
 done:
 	MOV X17, ret+48(FP)
 	RET
+
+// unfilterUpRVV adds prev into cur. Up has no horizontal dependency, so the
+// vector length is whatever the machine has and the loop takes the whole row.
+TEXT ·unfilterUpRVV(SB), NOSPLIT, $0-56
+	MOV cur_base+0(FP), X11
+	MOV cur_len+8(FP), X12
+	MOV prev_base+24(FP), X13
+	MOV $0, X17
+
+loop:
+	VSETVLI X12, E8, M8, TA, MA, X15
+	VLE8V   (X11), V8
+	VLE8V   (X13), V16
+	VADDVV  V16, V8, V8
+	VSE8V   V8, (X11)
+
+	ADD  X15, X11, X11
+	ADD  X15, X13, X13
+	ADD  X15, X17, X17
+	SUB  X15, X12, X12
+	BNEZ X12, loop
+
+	MOV X17, ret+48(FP)
+	RET
+
+// One pixel of an Average row. V16 is the pixel to the left after
+// reconstruction, V3 the one above and V4 the row's own bytes. The widening add
+// and the narrowing shift need no change of element width between them.
+#define AVG \
+	VWADDUVV V3, V16, V6  \
+	VNSRLWI  $1, V6, V5   \
+	VADDVV   V5, V4, V4   \
+	VMVVV    V4, V16
+
+#define AVGHEAD(n, bpp) \
+	MOV cur_base+0(FP), X11   \
+	MOV cur_len+8(FP), X12    \
+	MOV prev_base+24(FP), X13 \
+	MOV  $0, X17              \
+	MOV  bpp, X18             \
+	BLTU X12, X18, done       \
+	SUB  X18, X12, X12        \
+	VSETIVLI n, E8, M1, TA, MA, X0 \
+	VMVVX    X0, V16
+
+#define AVGLOOP(bpp) \
+	VLE8V (X13), V3   \
+	VLE8V (X11), V4   \
+	AVG               \
+	VSE8V V4, (X11)   \
+	ADD  bpp, X11, X11 \
+	ADD  bpp, X13, X13 \
+	ADD  bpp, X17, X17 \
+	BGEU X12, X17, loop
+
+// unfilterAvg4RVV reconstructs whole pixels of a four byte per pixel Average
+// row and returns how many bytes it wrote. Starting with a zero makes the first
+// pixel the half of prev the specification asks for.
+TEXT ·unfilterAvg4RVV(SB), NOSPLIT, $0-56
+	AVGHEAD($4, $4)
+
+loop:
+	AVGLOOP($4)
+
+done:
+	MOV X17, ret+48(FP)
+	RET
+
+// unfilterAvg3RVV is unfilterAvg4RVV at three bytes per pixel.
+TEXT ·unfilterAvg3RVV(SB), NOSPLIT, $0-56
+	AVGHEAD($3, $3)
+
+loop:
+	AVGLOOP($3)
+
+done:
+	MOV X17, ret+48(FP)
+	RET
+
+// unfilterAvg8RVV is the sixteen bit form.
+TEXT ·unfilterAvg8RVV(SB), NOSPLIT, $0-56
+	AVGHEAD($8, $8)
+
+loop:
+	AVGLOOP($8)
+
+done:
+	MOV X17, ret+48(FP)
+	RET
+
+// unfilterAvg6RVV is unfilterAvg8RVV at six bytes per pixel.
+TEXT ·unfilterAvg6RVV(SB), NOSPLIT, $0-56
+	AVGHEAD($6, $6)
+
+loop:
+	AVGLOOP($6)
+
+done:
+	MOV X17, ret+48(FP)
+	RET
+
+// One pixel of a Sub row. V16 is the pixel to the left after reconstruction and
+// V4 the row's own bytes. Nothing widens and prev is not read at all.
+#define SUBPIX \
+	VADDVV V16, V4, V4 \
+	VMVVV  V4, V16
+
+#define SUBHEAD(n, bpp) \
+	MOV cur_base+0(FP), X11 \
+	MOV cur_len+8(FP), X12  \
+	MOV  $0, X17            \
+	MOV  bpp, X18           \
+	BLTU X12, X18, done     \
+	SUB  X18, X12, X12      \
+	VSETIVLI n, E8, M1, TA, MA, X0 \
+	VMVVX    X0, V16
+
+#define SUBLOOP(bpp) \
+	VLE8V (X11), V4   \
+	SUBPIX               \
+	VSE8V V4, (X11)   \
+	ADD  bpp, X11, X11 \
+	ADD  bpp, X17, X17 \
+	BGEU X12, X17, loop
+
+// unfilterSub4RVV reconstructs whole pixels of a four byte per pixel Sub row
+// and returns how many bytes it wrote.
+TEXT ·unfilterSub4RVV(SB), NOSPLIT, $0-32
+	SUBHEAD($4, $4)
+
+loop:
+	SUBLOOP($4)
+
+done:
+	MOV X17, ret+24(FP)
+	RET
+
+// unfilterSub3RVV is unfilterSub4RVV at three bytes per pixel.
+TEXT ·unfilterSub3RVV(SB), NOSPLIT, $0-32
+	SUBHEAD($3, $3)
+
+loop:
+	SUBLOOP($3)
+
+done:
+	MOV X17, ret+24(FP)
+	RET
+
+// unfilterSub8RVV is the sixteen bit form.
+TEXT ·unfilterSub8RVV(SB), NOSPLIT, $0-32
+	SUBHEAD($8, $8)
+
+loop:
+	SUBLOOP($8)
+
+done:
+	MOV X17, ret+24(FP)
+	RET
+
+// unfilterSub6RVV is unfilterSub8RVV at six bytes per pixel.
+TEXT ·unfilterSub6RVV(SB), NOSPLIT, $0-32
+	SUBHEAD($6, $6)
+
+loop:
+	SUBLOOP($6)
+
+done:
+	MOV X17, ret+24(FP)
+	RET
