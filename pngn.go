@@ -129,6 +129,9 @@ type readerWithLen interface {
 	Len() int
 }
 
+// maxSourceSize bounds what a seekable reader may claim to hold.
+const maxSourceSize = math.MaxInt32
+
 func readAll(r io.Reader) ([]byte, error) {
 	if rl, ok := r.(readerWithLen); ok {
 		if n := rl.Len(); n > 0 {
@@ -138,6 +141,29 @@ func readAll(r io.Reader) ([]byte, error) {
 			}
 
 			return data, nil
+		}
+	}
+
+	ra, raOK := r.(io.ReaderAt)
+	sk, skOK := r.(io.Seeker)
+
+	if raOK && skOK {
+		if cur, err := sk.Seek(0, io.SeekCurrent); err == nil {
+			if end, err := sk.Seek(0, io.SeekEnd); err == nil {
+				if n := end - cur; n > 0 && n <= maxSourceSize {
+					data := make([]byte, n)
+
+					if _, err := io.ReadFull(io.NewSectionReader(ra, cur, n), data); err != nil {
+						return nil, err
+					}
+
+					return data, nil
+				}
+
+				if _, err := sk.Seek(cur, io.SeekStart); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 

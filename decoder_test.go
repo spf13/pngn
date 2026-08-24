@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1056,6 +1057,80 @@ func subScalar(cur []byte, bpp int) int {
 	}
 
 	return sum
+}
+
+// TestReadAllSources proves every kind of reader gives the same image, whatever
+// path readAll takes for it.
+func TestReadAllSources(t *testing.T) {
+	data, err := os.ReadFile("testdata/basn6a08.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want, err := Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.Open("testdata/basn6a08.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	for _, c := range []struct {
+		name string
+		r    io.Reader
+		fail bool
+	}{
+		{"file", f, false},
+		{"bytes.Reader", bytes.NewReader(data), false},
+		{"plain reader", struct{ io.Reader }{bytes.NewReader(data)}, false},
+		{"seeker at end", io.NewSectionReader(bytes.NewReader(data), int64(len(data)), 0), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if s, ok := c.r.(io.Seeker); ok && c.name == "file" {
+				if _, err := s.Seek(0, io.SeekStart); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			got, err := Decode(c.r)
+			if c.fail {
+				if err == nil {
+					t.Fatal("want an error from an exhausted reader")
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s decoded differently", c.name)
+			}
+		})
+	}
+
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+
+	var head [8]byte
+	if _, err := io.ReadFull(f, head[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	rest, err := readAll(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(rest, data[8:]) {
+		t.Fatalf("readAll from offset 8 gave %d bytes, want %d", len(rest), len(data)-8)
+	}
 }
 
 // TestUnfilter proves the reconstruction kernels bit-identical to the scalar
