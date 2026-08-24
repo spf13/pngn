@@ -1,6 +1,7 @@
 //go:build riscv64 && riscv64.rva23u64 && !noasm
 
 #include "textflag.h"
+#include "paeth_riscv64.h"
 
 // sumAbsRVV sums min(v, 256-v) over whole vector length blocks of p.
 TEXT ·sumAbsRVV(SB), NOSPLIT, $0-40
@@ -160,25 +161,8 @@ loop:
 	VLE8V   (X13), V18
 	VLE8V   (X14), V19
 	VLE8V   (X19), V20
-	VMINUVV V19, V18, V21
-	VMAXUVV V19, V18, V22
-
-	VSETVLI   X15, E16, M2, TA, MA, X16
-	VZEXTVF2  V21, V2
-	VZEXTVF2  V22, V4
-	VZEXTVF2  V20, V6
-	VADDVV    V6, V6, V8
-	VADDVV    V6, V8, V8
-	VSUBVV    V2, V8, V8
-	VSUBVV    V4, V8, V8
-	VMSLEVV   V8, V4, V0
-	VMERGEVVM V2, V6, V0, V10
-	VMSLEVV   V2, V8, V0
-	VMERGEVVM V4, V10, V0, V10
-
-	VSETVLI X15, E8, M1, TA, MA, X16
-	VNSRLWI $0, V10, V23
-	VSUBVV  V23, V16, V16
+	PAETHRVV(X15)
+	VSUBVV V23, V16, V16
 	VRSUBVX X0, V16, V17
 	VMINUVV V17, V16, V16
 

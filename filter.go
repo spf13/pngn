@@ -275,14 +275,17 @@ func applyFilter(dst, cur, prev []byte, bpp int, ft byte) {
 
 	case ftSub:
 		copy(dst[:n], cur[:n])
+		i := n + filterDiffKernel(dst[n:], cur[n:], cur)
 
-		for i := n; i < len(cur); i++ {
+		for ; i < len(cur); i++ {
 			dst[i] = cur[i] - cur[i-bpp]
 		}
 
 	case ftUp:
-		for i, v := range cur {
-			dst[i] = v - prev[i]
+		i := filterDiffKernel(dst, cur, prev)
+
+		for ; i < len(cur); i++ {
+			dst[i] = cur[i] - prev[i]
 		}
 
 	case ftAverage:
@@ -290,7 +293,9 @@ func applyFilter(dst, cur, prev []byte, bpp int, ft byte) {
 			dst[i] = cur[i] - prev[i]/2
 		}
 
-		for i := n; i < len(cur); i++ {
+		i := n + filterAvgKernel(dst[n:], cur[n:], cur, prev[n:])
+
+		for ; i < len(cur); i++ {
 			dst[i] = cur[i] - byte((int(cur[i-bpp])+int(prev[i]))/2)
 		}
 
@@ -299,7 +304,9 @@ func applyFilter(dst, cur, prev []byte, bpp int, ft byte) {
 			dst[i] = cur[i] - prev[i]
 		}
 
-		for i := n; i < len(cur); i++ {
+		i := n + filterPaethKernel(dst[n:], cur[n:], cur, prev[n:], prev)
+
+		for ; i < len(cur); i++ {
 			dst[i] = cur[i] - paeth(cur[i-bpp], prev[i], prev[i-bpp])
 		}
 	}

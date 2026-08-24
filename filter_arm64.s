@@ -1,29 +1,30 @@
 //go:build arm64 && !noasm
 
 #include "textflag.h"
+#include "neon_arm64.h"
 
 // One pixel, V2 the pixel above it and V3 the row's own bytes, both loaded but
 // not yet widened. V0 is the pixel to the left after reconstruction and V1 the
 // one above that, held as halfwords across iterations. V2 becomes the next V1
 // and V3 the next V0, so the narrowing must come last.
-#define PAETH(arr) \
+#define PAETH \
 	VUXTL V2.B8, V2.H8           \
 	VUXTL V3.B8, V3.H8           \
-	VSMIN V2.arr, V0.arr, V4.arr \
-	VSMAX V2.arr, V0.arr, V5.arr \
-	VADD  V1.arr, V1.arr, V6.arr \
-	VADD  V1.arr, V6.arr, V6.arr \
-	VSUB  V4.arr, V6.arr, V6.arr \
-	VSUB  V5.arr, V6.arr, V6.arr \
-	VCMGE V5.arr, V6.arr, V7.arr \
+	SMIN8H(2, 0, 4)              \
+	SMAX8H(2, 0, 5)              \
+	VADD  V1.H8, V1.H8, V6.H8    \
+	VADD  V1.H8, V6.H8, V6.H8    \
+	VSUB  V4.H8, V6.H8, V6.H8    \
+	VSUB  V5.H8, V6.H8, V6.H8    \
+	CMGE8H(5, 6, 7)              \
 	VMOV  V7.B16, V8.B16         \
 	VBSL  V1.B16, V4.B16, V8.B16 \
-	VCMGE V6.arr, V4.arr, V7.arr \
+	CMGE8H(6, 4, 7)              \
 	VBSL  V8.B16, V5.B16, V7.B16 \
 	VADD  V7.B16, V3.B16, V3.B16 \
 	VMOV  V2.B16, V1.B16         \
 	VMOV  V3.B16, V0.B16         \
-	VXTN  V3.H8, V3.B8
+	XTN8B(3, 3)
 
 #define PAETHHEAD(sub) \
 	MOVD cur_base+0(FP), R0   \
@@ -44,7 +45,7 @@ TEXT ·unfilterPaeth4NEON(SB), NOSPLIT, $0-56
 loop:
 	FMOVS (R1), F2
 	FMOVS (R0), F3
-	PAETH(H4)
+	PAETH
 	FMOVS F3, (R0)
 	ADD   $4, R0
 	ADD   $4, R1
@@ -65,7 +66,7 @@ TEXT ·unfilterPaeth3NEON(SB), NOSPLIT, $0-56
 loop:
 	FMOVS (R1), F2
 	FMOVS (R0), F3
-	PAETH(H4)
+	PAETH
 	VMOV V3.S[0], R9
 	MOVH R9, (R0)
 	LSR  $16, R9, R9
@@ -89,7 +90,7 @@ TEXT ·unfilterPaeth8NEON(SB), NOSPLIT, $0-56
 loop:
 	FMOVD (R1), F2
 	FMOVD (R0), F3
-	PAETH(H8)
+	PAETH
 	FMOVD F3, (R0)
 	ADD   $8, R0
 	ADD   $8, R1
@@ -110,7 +111,7 @@ TEXT ·unfilterPaeth6NEON(SB), NOSPLIT, $0-56
 loop:
 	FMOVD (R1), F2
 	FMOVD (R0), F3
-	PAETH(H8)
+	PAETH
 	VMOV V3.D[0], R9
 	MOVW R9, (R0)
 	LSR  $32, R9, R9
@@ -148,10 +149,10 @@ loop:
 	RET
 
 // One pixel of an Average row. V0 is the pixel to the left after
-// reconstruction, V2 the one above and V3 the row's own bytes. VUHADD is the
+// reconstruction, V2 the one above and V3 the row's own bytes. UHADD is the
 // truncating halving add, so nothing widens and nothing needs correcting.
 #define AVG \
-	VUHADD V2.B8, V0.B8, V4.B8   \
+	UHADD8B(2, 0, 4)             \
 	VADD   V4.B8, V3.B8, V3.B8   \
 	VMOV   V3.B16, V0.B16
 

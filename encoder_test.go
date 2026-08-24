@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -658,4 +659,145 @@ func FuzzEncode(f *testing.F) {
 			t.Fatalf("%+v: %v", opts, err)
 		}
 	})
+}
+
+// TestApplyFilter proves the forward filter kernels bit-identical to the scalar
+// loops they replace, and that every filtered row unfilters back.
+func TestApplyFilter(t *testing.T) {
+	defer restoreTier()
+
+	for _, tier := range simdTiers() {
+		setTier(tier)
+		t.Run(tier, func(t *testing.T) { testApplyFilter(t, tier) })
+	}
+}
+
+func testApplyFilter(t *testing.T, tier string) {
+	r := rand.NewChaCha8([32]byte{37})
+
+	for _, ft := range []byte{ftNone, ftSub, ftUp, ftAverage, ftPaeth} {
+		for _, bpp := range []int{1, 2, 3, 4, 6, 8} {
+			for _, pixels := range []int{0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 17, 100, 511} {
+				cur := make([]byte, pixels*bpp)
+				prev := make([]byte, len(cur))
+
+				for i := range cur {
+					cur[i], prev[i] = byte(r.Uint64()), byte(r.Uint64())
+				}
+
+				want := make([]byte, len(cur))
+				applyRow(ft, want, cur, prev, bpp)
+
+				got := applyGuarded(t, ft, cur, prev, bpp)
+				if !bytes.Equal(got, want) {
+					t.Fatalf("filter %d, bpp %d, %d pixels: got %v, want %v", ft, bpp, pixels, got, want)
+				}
+
+				back := slices.Clone(got)
+				if err := unfilter(ft, back, prev, bpp); err != nil {
+					t.Fatal(err)
+				}
+
+				if !bytes.Equal(back, cur) {
+					t.Fatalf("filter %d, bpp %d, %d pixels: does not unfilter back", ft, bpp, pixels)
+				}
+			}
+		}
+	}
+
+	// Every byte value in each of the three neighbour positions.
+	for _, ft := range []byte{ftSub, ftUp, ftAverage, ftPaeth} {
+		for _, bpp := range []int{3, 4, 6, 8} {
+			cur := make([]byte, 256*bpp)
+			prev := make([]byte, len(cur))
+
+			for v := range 256 {
+				for i := range cur {
+					cur[i], prev[i] = byte(i+v), byte(i*7+v)
+				}
+
+				want := make([]byte, len(cur))
+				applyRow(ft, want, cur, prev, bpp)
+
+				if got := applyGuarded(t, ft, cur, prev, bpp); !bytes.Equal(got, want) {
+					t.Fatalf("filter %d, bpp %d, seed %d: rows differ", ft, bpp, v)
+				}
+			}
+		}
+	}
+
+	dst, row := make([]byte, 4096), make([]byte, 4096)
+
+	for _, k := range []int{
+		filterDiffKernel(dst, row, row),
+		filterAvgKernel(dst, row, row, row),
+		filterPaethKernel(dst, row, row, row, row),
+	} {
+		if hasKernel(tier) != (k > 0) {
+			t.Fatalf("tier %s took %d bytes", tier, k)
+		}
+	}
+}
+
+// applyGuarded filters one row into a buffer with a guard after it and fails if
+// a kernel wrote outside the row it was given.
+func applyGuarded(t *testing.T, ft byte, cur, prev []byte, bpp int) []byte {
+	t.Helper()
+
+	const guard = 64
+
+	dst := make([]byte, len(cur)+guard)
+	for i := range guard {
+		dst[len(cur)+i] = 0xA5
+	}
+
+	applyFilter(dst[:len(cur)], cur, prev, bpp, ft)
+
+	for i := range guard {
+		if dst[len(cur)+i] != 0xA5 {
+			t.Fatalf("filter %d, bpp %d, %d bytes: wrote past the row", ft, bpp, len(cur))
+		}
+	}
+
+	return dst[:len(cur)]
+}
+
+// applyRow is applyFilter with no kernel.
+func applyRow(ft byte, dst, cur, prev []byte, bpp int) {
+	head := min(bpp, len(cur))
+
+	switch ft {
+	case ftNone:
+		copy(dst, cur)
+
+	case ftSub:
+		copy(dst[:head], cur[:head])
+
+		for i := bpp; i < len(cur); i++ {
+			dst[i] = cur[i] - cur[i-bpp]
+		}
+
+	case ftUp:
+		for i := range cur {
+			dst[i] = cur[i] - prev[i]
+		}
+
+	case ftAverage:
+		for i := range head {
+			dst[i] = cur[i] - prev[i]/2
+		}
+
+		for i := bpp; i < len(cur); i++ {
+			dst[i] = cur[i] - byte((int(cur[i-bpp])+int(prev[i]))/2)
+		}
+
+	case ftPaeth:
+		for i := range head {
+			dst[i] = cur[i] - prev[i]
+		}
+
+		for i := bpp; i < len(cur); i++ {
+			dst[i] = cur[i] - paethRef(cur[i-bpp], prev[i], prev[i-bpp])
+		}
+	}
 }
