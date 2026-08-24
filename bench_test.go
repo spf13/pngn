@@ -15,13 +15,13 @@ import (
 	"github.com/gen2brain/pngn/flate"
 )
 
-// benchFiles names the corpus files the decode benchmarks run over: three
-// photographs and three pieces of screen content, which compress very
-// differently and stress different parts of the pipeline.
+// benchFiles names the corpus files the decode benchmarks run over.
 var benchFiles = []string{
 	"kadid10k/I01.png",
 	"gb82/city-lossless.png",
 	"gb82/bulb-lossless.png",
+	"jxl/reference/conformance/lossless_pfm.png",
+	"jxl/reference/photographic/candle.png",
 	"gb82-sc/codec_wiki.png",
 	"gb82-sc/graph.png",
 	"pngsuite/basn3p08.png",

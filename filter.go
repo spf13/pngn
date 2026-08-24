@@ -37,11 +37,13 @@ func unfilter(ft byte, cur, prev []byte, bpp int) error {
 		}
 
 	case ftPaeth:
-		for i := range bpp {
+		i := unfilterPaethKernel(cur, prev, bpp)
+
+		for ; i < bpp && i < len(cur); i++ {
 			cur[i] += prev[i]
 		}
 
-		for i := bpp; i < len(cur); i++ {
+		for ; i < len(cur); i++ {
 			cur[i] += paeth(cur[i-bpp], prev[i], prev[i-bpp])
 		}
 

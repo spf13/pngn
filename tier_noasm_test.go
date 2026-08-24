@@ -9,3 +9,5 @@ func setTier(string) {}
 func restoreTier() {}
 
 func hasKernel(string) bool { return false }
+
+func hasBaseKernel() bool { return false }

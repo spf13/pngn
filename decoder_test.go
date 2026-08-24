@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -1055,6 +1056,84 @@ func subScalar(cur []byte, bpp int) int {
 	}
 
 	return sum
+}
+
+// TestUnfilterPaeth proves the reconstruction kernel bit-identical to the
+// scalar loop it replaces.
+func TestUnfilterPaeth(t *testing.T) {
+	defer restoreTier()
+
+	for _, tier := range simdTiers() {
+		setTier(tier)
+		t.Run(tier, func(t *testing.T) { testUnfilterPaeth(t, tier) })
+	}
+}
+
+func testUnfilterPaeth(t *testing.T, tier string) {
+	r := rand.NewChaCha8([32]byte{23})
+
+	for _, bpp := range []int{1, 2, 3, 4, 6, 8} {
+		for _, pixels := range []int{0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 17, 100, 511} {
+			cur := make([]byte, pixels*bpp)
+			prev := make([]byte, len(cur))
+
+			for i := range cur {
+				cur[i], prev[i] = byte(r.Uint64()), byte(r.Uint64())
+			}
+
+			want := slices.Clone(cur)
+			paethRow(want, prev, bpp)
+
+			got := slices.Clone(cur)
+			if err := unfilter(ftPaeth, got, prev, bpp); err != nil {
+				t.Fatalf("bpp %d, %d pixels: %v", bpp, pixels, err)
+			}
+
+			if !bytes.Equal(got, want) {
+				t.Fatalf("bpp %d, %d pixels: got %v, want %v", bpp, pixels, got, want)
+			}
+		}
+	}
+
+	// Every byte value in each of the three neighbour positions.
+	for _, bpp := range []int{3, 4, 6, 8} {
+		cur := make([]byte, 256*bpp)
+		prev := make([]byte, len(cur))
+
+		for v := range 256 {
+			for i := range cur {
+				cur[i], prev[i] = byte(i+v), byte(i*7+v)
+			}
+
+			want := slices.Clone(cur)
+			paethRow(want, prev, bpp)
+
+			got := slices.Clone(cur)
+			if err := unfilter(ftPaeth, got, prev, bpp); err != nil {
+				t.Fatal(err)
+			}
+
+			if !bytes.Equal(got, want) {
+				t.Fatalf("bpp %d, seed %d: rows differ", bpp, v)
+			}
+		}
+	}
+
+	row := make([]byte, 4096)
+	if k := unfilterPaethKernel(row, row, 4); hasBaseKernel() != (k > 0) {
+		t.Fatalf("tier %s took %d bytes", tier, k)
+	}
+}
+
+// paethRow is the Paeth reconstruction with no kernel.
+func paethRow(cur, prev []byte, bpp int) {
+	for i := 0; i < bpp && i < len(cur); i++ {
+		cur[i] += prev[i]
+	}
+
+	for i := bpp; i < len(cur); i++ {
+		cur[i] += paethRef(cur[i-bpp], prev[i], prev[i-bpp])
+	}
 }
 
 func TestSumKernelsRandom(t *testing.T) {

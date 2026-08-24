@@ -29,3 +29,6 @@ func restoreTier() {
 
 // hasKernel reports whether a tier is expected to reach assembly.
 func hasKernel(tier string) bool { return tier != "scalar" }
+
+// hasBaseKernel reports whether a kernel that needs no feature bit is present.
+func hasBaseKernel() bool { return true }
