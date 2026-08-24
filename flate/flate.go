@@ -1,14 +1,28 @@
 /*
-Package flate decompresses DEFLATE and zlib streams.
+Package flate compresses and decompresses DEFLATE and zlib streams.
 
-The whole compressed stream is passed in at once and the output is appended to
-dst. A limit above zero bounds the output; whatever was decoded is returned even
-when the error is not nil.
+The whole stream is passed in at once and the output is appended to dst, so
+neither direction needs an io.Reader or an io.Writer. A limit above zero bounds
+the decompressed output; whatever was decoded is returned even when the error is
+not nil.
 
 	out, err := flate.DecompressZlib(nil, src, 0)
 
 	d := flate.NewDecompressor()
 	out, err = d.DecompressZlib(out[:0], src, limit)
+
+Compression takes a level from 1 to 9, or zero for the default, matching the
+levels compress/flate uses.
+
+	out, err := flate.CompressZlib(nil, src, 0)
+
+	c := flate.NewCompressor()
+	out, err = c.CompressZlib(out[:0], src, 9)
+
+A Compressor and a Decompressor hold the tables their calls reuse, so a caller
+doing many of either should keep one rather than call the package functions. A
+single one of them is not safe for concurrent use; the package functions are,
+because they take one from a pool.
 */
 package flate
 
