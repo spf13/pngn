@@ -540,13 +540,8 @@ func TestMetadataCorpusRoundTrip(t *testing.T) {
 // TestEncodeAllRoundTrip re-encodes every conformance animation and holds the
 // result to producing the same frames, delays and loop count.
 func TestEncodeAllRoundTrip(t *testing.T) {
-	dir := apngDir(t)
-
-	for _, sub := range []string{"valid", "edge"} {
-		files, err := filepath.Glob(filepath.Join(dir, sub, "*.png"))
-		if err != nil {
-			t.Fatal(err)
-		}
+	{
+		files := apngFiles(t)
 
 		for _, f := range files {
 			t.Run(filepath.Base(f), func(t *testing.T) {

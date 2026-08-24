@@ -11,9 +11,11 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -532,6 +534,184 @@ var apngEdge = []apngCase{
 	{"1x1_animated.png", 3, 0, nil},
 }
 
+// TestDecodeExifFull reads every tag the parser knows from one payload.
+func TestDecodeExifFull(t *testing.T) {
+	data, err := os.ReadFile("testdata/m_exif_full.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := DecodeExif(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := Exif{
+		Orientation:      6,
+		Width:            640,
+		Height:           480,
+		Make:             "Canon",
+		Model:            "EOS 5D",
+		Software:         "pngn",
+		DateTime:         "2026:08:25 00:30:00",
+		DateTimeOriginal: "2026:08:25 00:29:00",
+		ExposureTime:     1.0 / 250,
+		FNumber:          2.8,
+		ISOSpeed:         400,
+		FocalLength:      50,
+		Flash:            9,
+		GPSLatitude:      44 + 48.0/60 + 30.0/3600,
+		GPSLongitude:     20 + 27.0/60 + 15.0/3600,
+		GPSAltitude:      117,
+		Copyright:        "None",
+		Artist:           "Milan",
+	}
+
+	if math.Abs(got.ExposureTime-want.ExposureTime) > 1e-12 ||
+		math.Abs(got.GPSLatitude-want.GPSLatitude) > 1e-9 ||
+		math.Abs(got.GPSLongitude-want.GPSLongitude) > 1e-9 {
+		t.Fatalf("got %+v, want %+v", *got, want)
+	}
+
+	got.ExposureTime, got.GPSLatitude, got.GPSLongitude = want.ExposureTime, want.GPSLatitude, want.GPSLongitude
+
+	if *got != want {
+		t.Fatalf("got %+v, want %+v", *got, want)
+	}
+
+	if raw, err := RawExif(bytes.NewReader(data)); err != nil || len(raw) == 0 {
+		t.Fatalf("RawExif gave %d bytes: %v", len(raw), err)
+	}
+}
+
+// TestAPNGAgainstApngdis composites every animation with apngdis and compares.
+func TestAPNGAgainstApngdis(t *testing.T) {
+	if _, err := exec.LookPath("apngdis"); err != nil {
+		t.Skip("apngdis not installed")
+	}
+
+	for _, f := range apngFiles(t) {
+		t.Run(filepath.Base(f), func(t *testing.T) {
+			data, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			mine, err := DecodeAll(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			deep := data[24] == 8
+
+			checkApngdis(t, data, mine, deep)
+
+			var buf bytes.Buffer
+			if err := EncodeAll(&buf, mine); err != nil {
+				t.Fatal(err)
+			}
+
+			checkApngdis(t, buf.Bytes(), mine, deep)
+		})
+	}
+}
+
+// checkApngdis disassembles data and compares every frame and delay with want.
+func checkApngdis(t *testing.T, data []byte, want *PNG, deep bool) {
+	t.Helper()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.png"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command("apngdis", "a.png", "f")
+	cmd.Dir = dir
+
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("apngdis: %v: %s", err, out)
+	}
+
+	frames, err := filepath.Glob(filepath.Join(dir, "f*.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	num := func(p string) int {
+		n, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), "f"), ".png"))
+
+		return n
+	}
+
+	slices.SortFunc(frames, func(a, b string) int { return num(a) - num(b) })
+
+	if len(frames) > 0 && num(frames[0]) == 0 {
+		frames = frames[1:]
+	}
+
+	if len(frames) != len(want.Image) {
+		t.Fatalf("apngdis found %d frames, want %d", len(frames), len(want.Image))
+	}
+
+	for i, p := range frames {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := png.Decode(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("frame %d: %v", i, err)
+		}
+
+		if deep {
+			if err := sameColors(got, want.Image[i]); err != nil {
+				t.Fatalf("frame %d: %v", i, err)
+			}
+		} else if got.Bounds() != want.Image[i].Bounds() {
+			t.Fatalf("frame %d is %v, want %v", i, got.Bounds(), want.Image[i].Bounds())
+		}
+
+		text, err := os.ReadFile(strings.TrimSuffix(p, ".png") + ".txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var a, b int
+		if _, err := fmt.Sscanf(strings.TrimSpace(string(text)), "delay=%d/%d", &a, &b); err != nil {
+			t.Fatalf("frame %d delay %q: %v", i, text, err)
+		}
+
+		if d := float64(a) / float64(b); math.Abs(d-want.Delay[i]) > 1e-9 {
+			t.Fatalf("frame %d delay %v, want %v", i, want.Delay[i], d)
+		}
+	}
+}
+
+// apngFiles lists the embedded animations, and the conformance suite as well
+// when CONFORMANCE_DIR names it.
+func apngFiles(t *testing.T) []string {
+	t.Helper()
+
+	files, err := filepath.Glob("testdata/a_*.png")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no embedded animations: %v", err)
+	}
+
+	if env := os.Getenv("CONFORMANCE_DIR"); env != "" {
+		for _, dir := range filepath.SplitList(env) {
+			for _, sub := range []string{"valid", "edge"} {
+				more, err := filepath.Glob(filepath.Join(dir, "apng-conformance", sub, "*.png"))
+				if err == nil {
+					files = append(files, more...)
+				}
+			}
+		}
+	}
+
+	return files
+}
+
 func apngDir(t *testing.T) string {
 	t.Helper()
 
@@ -680,12 +860,32 @@ func TestDecodeAllStill(t *testing.T) {
 			t.Fatalf("%s: %v", f, err)
 		}
 
-		if len(a.Image) != 1 {
-			t.Fatalf("%s: %d frames, want 1", f, len(a.Image))
+		if animated := bytes.Contains(data, []byte("acTL")); !animated {
+			if len(a.Image) != 1 {
+				t.Fatalf("%s: %d frames, want 1", f, len(a.Image))
+			}
+
+			if err := diff(a.Image[0], want); err != nil {
+				t.Fatalf("%s: %v", f, err)
+			}
+
+			continue
 		}
 
-		if err := diff(a.Image[0], want); err != nil {
-			t.Fatalf("%s: %v", f, err)
+		if len(a.Image) == 0 {
+			t.Fatalf("%s: no frames", f)
+		}
+
+		if len(a.Image) != len(a.Delay) {
+			t.Fatalf("%s: %d frames but %d delays", f, len(a.Image), len(a.Delay))
+		}
+
+		b := a.Image[0].Bounds()
+
+		for i, m := range a.Image {
+			if m.Bounds() != b {
+				t.Fatalf("%s: frame %d is %v, want %v", f, i, m.Bounds(), b)
+			}
 		}
 	}
 }
