@@ -213,8 +213,7 @@ func (h *huffCode) assign(n, maxLen int, scratch *huffScratch) {
 	}
 }
 
-// huffScratch holds the working buffers of a code build, so that a compressor
-// allocates them once rather than once per block.
+// huffScratch holds the working buffers of a code build, one per compressor.
 type huffScratch struct {
 	keys  []uint64
 	used  []int32

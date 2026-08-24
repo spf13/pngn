@@ -2,11 +2,8 @@
 
 #include "textflag.h"
 
-// One pixel, V3 the pixel above it and V4 the row's own bytes, both loaded but
-// not yet widened. V16 is the pixel to the left after reconstruction and V2 the
-// one above that, held as halfwords across iterations. V16 becomes the pixel
-// this reconstructs, so it is read before it is written. It is even because
-// vnsrl.wi reads it as a two register group.
+// One pixel: V16 left, V2 above left, V3 above, V4 own bytes. V16 must be
+// even, vnsrl.wi reads it as a two register group.
 #define PAETH(n) \
 	VSETIVLI  n, E16, M1, TA, MA, X0 \
 	VZEXTVF2  V3, V5                 \
@@ -41,8 +38,7 @@
 	VMVVX    X0, V2           \
 	VSETIVLI n, E8, M1, TA, MA, X0
 
-// The vector length is the pixel, so nothing is read or written past it and the
-// loop takes the whole row.
+// The vector length is the pixel, so the loop takes the whole row.
 #define PAETHLOOP(n, bpp) \
 	VLE8V (X13), V3   \
 	VLE8V (X11), V4   \
@@ -53,9 +49,7 @@
 	ADD  bpp, X17, X17 \
 	BGEU X12, X17, loop
 
-// unfilterPaeth4RVV reconstructs whole pixels of a four byte per pixel Paeth
-// row and returns how many bytes it wrote. Starting with a and c zero makes
-// the first pixel the Up filter the specification asks for.
+// unfilterPaeth4RVV reconstructs a Paeth row at four bytes per pixel.
 TEXT ·unfilterPaeth4RVV(SB), NOSPLIT, $0-56
 	PAETHHEAD($4, $4)
 
@@ -99,8 +93,7 @@ done:
 	MOV X17, ret+48(FP)
 	RET
 
-// unfilterUpRVV adds prev into cur. Up has no horizontal dependency, so the
-// vector length is whatever the machine has and the loop takes the whole row.
+// unfilterUpRVV adds prev into cur at whatever vector length the machine has.
 TEXT ·unfilterUpRVV(SB), NOSPLIT, $0-56
 	MOV cur_base+0(FP), X11
 	MOV cur_len+8(FP), X12
@@ -123,9 +116,7 @@ loop:
 	MOV X17, ret+48(FP)
 	RET
 
-// One pixel of an Average row. V16 is the pixel to the left after
-// reconstruction, V3 the one above and V4 the row's own bytes. The widening add
-// and the narrowing shift need no change of element width between them.
+// One pixel of an Average row: V16 left, V3 above, V4 own bytes.
 #define AVG \
 	VWADDUVV V3, V16, V6  \
 	VNSRLWI  $1, V6, V5   \
@@ -153,9 +144,7 @@ loop:
 	ADD  bpp, X17, X17 \
 	BGEU X12, X17, loop
 
-// unfilterAvg4RVV reconstructs whole pixels of a four byte per pixel Average
-// row and returns how many bytes it wrote. Starting with a zero makes the first
-// pixel the half of prev the specification asks for.
+// unfilterAvg4RVV reconstructs an Average row at four bytes per pixel.
 TEXT ·unfilterAvg4RVV(SB), NOSPLIT, $0-56
 	AVGHEAD($4, $4)
 
@@ -199,8 +188,7 @@ done:
 	MOV X17, ret+48(FP)
 	RET
 
-// One pixel of a Sub row. V16 is the pixel to the left after reconstruction and
-// V4 the row's own bytes. Nothing widens and prev is not read at all.
+// One pixel of a Sub row: V16 left, V4 own bytes. prev is not read.
 #define SUBPIX \
 	VADDVV V16, V4, V4 \
 	VMVVV  V4, V16
@@ -223,8 +211,7 @@ done:
 	ADD  bpp, X17, X17 \
 	BGEU X12, X17, loop
 
-// unfilterSub4RVV reconstructs whole pixels of a four byte per pixel Sub row
-// and returns how many bytes it wrote.
+// unfilterSub4RVV reconstructs a Sub row at four bytes per pixel.
 TEXT ·unfilterSub4RVV(SB), NOSPLIT, $0-32
 	SUBHEAD($4, $4)
 

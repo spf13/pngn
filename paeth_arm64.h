@@ -1,8 +1,7 @@
 #include "neon_arm64.h"
 
-// The Paeth predictor, shared by the filter selection sums and the forward
-// filters. Both compares are >=, which is the specification's tie order. The
-// result is V14, which the caller narrows before asking for the other half.
+// The Paeth predictor, shared by the selection sums and the forward filters.
+// One half of a block: V7 min(a,b), V8 max(a,b), V6 above left, result V14.
 
 #define PAETHNEON(XTL, arr) \
 	XTL   V7.arr, V9.H8            \

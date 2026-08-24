@@ -3,8 +3,7 @@
 #include "textflag.h"
 #include "paeth_arm64.h"
 
-// filterDiffNEON writes a-b over whole thirty-two byte blocks. Filtering reads
-// the row rather than its own output, so it runs at the full register width.
+// filterDiffNEON writes a-b over thirty-two byte blocks.
 TEXT ·filterDiffNEON(SB), NOSPLIT, $0-80
 	MOVD dst_base+0(FP), R0
 	MOVD dst_len+8(FP), R3
@@ -26,8 +25,7 @@ loop:
 	MOVD R2, ret+72(FP)
 	RET
 
-// filterAvgNEON writes v - (a+b)/2 over sixteen byte blocks. UHADD is the
-// truncating halving add the specification asks for.
+// filterAvgNEON writes v - (a+b)/2 over sixteen byte blocks.
 TEXT ·filterAvgNEON(SB), NOSPLIT, $0-104
 	MOVD dst_base+0(FP), R0
 	MOVD dst_len+8(FP), R3

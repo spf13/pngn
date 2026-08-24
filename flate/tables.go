@@ -73,8 +73,7 @@ func init() {
 }
 
 // lengthSym maps a match length to its length code, and distSymTab a distance
-// to its distance code. distSymTab is indexed directly below 257 and by the
-// high bits above it, which is the layout zlib uses.
+// to its distance code, indexed directly below 257 and by the high bits above.
 var (
 	lengthSym  [maxMatch + 1]uint8
 	distSymTab [512]uint8

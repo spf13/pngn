@@ -3,10 +3,8 @@
 #include "textflag.h"
 #include "neon_arm64.h"
 
-// One pixel, V2 the pixel above it and V3 the row's own bytes, both loaded but
-// not yet widened. V0 is the pixel to the left after reconstruction and V1 the
-// one above that, held as halfwords across iterations. V2 becomes the next V1
-// and V3 the next V0, so the narrowing must come last.
+// One pixel: V0 left, V1 above left, V2 above, V3 own bytes. V2 and V3 become
+// the next V1 and V0.
 #define PAETH \
 	VUXTL V2.B8, V2.H8           \
 	VUXTL V3.B8, V3.H8           \
@@ -35,9 +33,7 @@
 	VEOR V1.B16, V1.B16, V1.B16 \
 	SUBS sub, R3, R3
 
-// unfilterPaeth4NEON reconstructs whole pixels of a four byte per pixel Paeth
-// row and returns how many bytes it wrote. Starting with a and c zero makes
-// the first pixel the Up filter the specification asks for.
+// unfilterPaeth4NEON reconstructs a Paeth row at four bytes per pixel.
 TEXT ·unfilterPaeth4NEON(SB), NOSPLIT, $0-56
 	PAETHHEAD($4)
 	BLO done
@@ -57,8 +53,7 @@ done:
 	MOVD R2, ret+48(FP)
 	RET
 
-// unfilterPaeth3NEON is unfilterPaeth4NEON at three bytes per pixel. It reads
-// four and writes three, so it stops with a whole pixel still to go.
+// unfilterPaeth3NEON is unfilterPaeth4NEON at three bytes per pixel.
 TEXT ·unfilterPaeth3NEON(SB), NOSPLIT, $0-56
 	PAETHHEAD($4)
 	BLO done
@@ -81,8 +76,7 @@ done:
 	MOVD R2, ret+48(FP)
 	RET
 
-// unfilterPaeth8NEON is the sixteen bit form, where one pixel is eight bytes
-// and fills the register.
+// unfilterPaeth8NEON is the sixteen bit form.
 TEXT ·unfilterPaeth8NEON(SB), NOSPLIT, $0-56
 	PAETHHEAD($8)
 	BLO done
@@ -102,8 +96,7 @@ done:
 	MOVD R2, ret+48(FP)
 	RET
 
-// unfilterPaeth6NEON is unfilterPaeth8NEON at six bytes per pixel. It reads
-// eight and writes six, so it stops with a whole pixel still to go.
+// unfilterPaeth6NEON is unfilterPaeth8NEON at six bytes per pixel.
 TEXT ·unfilterPaeth6NEON(SB), NOSPLIT, $0-56
 	PAETHHEAD($8)
 	BLO done
@@ -126,8 +119,7 @@ done:
 	MOVD R2, ret+48(FP)
 	RET
 
-// unfilterUpNEON adds prev into cur over whole thirty-two byte blocks. Up has
-// no horizontal dependency, so it runs at the full register width.
+// unfilterUpNEON adds prev into cur over thirty-two byte blocks.
 TEXT ·unfilterUpNEON(SB), NOSPLIT, $0-56
 	MOVD cur_base+0(FP), R0
 	MOVD cur_len+8(FP), R3
@@ -148,9 +140,7 @@ loop:
 	MOVD R2, ret+48(FP)
 	RET
 
-// One pixel of an Average row. V0 is the pixel to the left after
-// reconstruction, V2 the one above and V3 the row's own bytes. UHADD is the
-// truncating halving add, so nothing widens and nothing needs correcting.
+// One pixel of an Average row: V0 left, V2 above, V3 own bytes.
 #define AVG \
 	UHADD8B(2, 0, 4)             \
 	VADD   V4.B8, V3.B8, V3.B8   \
@@ -164,9 +154,7 @@ loop:
 	VEOR V0.B16, V0.B16, V0.B16 \
 	SUBS sub, R3, R3
 
-// unfilterAvg4NEON reconstructs whole pixels of a four byte per pixel Average
-// row and returns how many bytes it wrote. Starting with a zero makes the first
-// pixel the half of prev the specification asks for.
+// unfilterAvg4NEON reconstructs an Average row at four bytes per pixel.
 TEXT ·unfilterAvg4NEON(SB), NOSPLIT, $0-56
 	AVGHEAD($4)
 	BLO done
@@ -252,8 +240,7 @@ done:
 	MOVD R2, ret+48(FP)
 	RET
 
-// One pixel of a Sub row. V0 is the pixel to the left after reconstruction and
-// V3 the row's own bytes. Nothing widens and prev is not read at all.
+// One pixel of a Sub row: V0 left, V3 own bytes. prev is not read.
 #define SUBPIX \
 	VADD V0.B8, V3.B8, V3.B8 \
 	VMOV V3.B16, V0.B16

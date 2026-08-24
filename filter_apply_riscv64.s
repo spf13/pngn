@@ -3,8 +3,7 @@
 #include "textflag.h"
 #include "paeth_riscv64.h"
 
-// filterDiffRVV writes a-b. Filtering reads the row rather than its own output,
-// so the vector length is whatever the machine has.
+// filterDiffRVV writes a-b at whatever vector length the machine has.
 TEXT ·filterDiffRVV(SB), NOSPLIT, $0-80
 	MOV dst_base+0(FP), X11
 	MOV dst_len+8(FP), X12
@@ -29,8 +28,7 @@ loop:
 	MOV X17, ret+72(FP)
 	RET
 
-// filterAvgRVV writes v - (a+b)/2. The halving add is (a&b) + ((a^b)>>1), which
-// is exact and stays in bytes, so it needs no widening and no change of length.
+// filterAvgRVV writes v - (a+b)/2, halved as (a&b) + ((a^b)>>1).
 TEXT ·filterAvgRVV(SB), NOSPLIT, $0-104
 	MOV dst_base+0(FP), X11
 	MOV dst_len+8(FP), X12

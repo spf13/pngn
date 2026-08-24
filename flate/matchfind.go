@@ -59,10 +59,8 @@ var levels = [10]level{
 	{good: 32, lazy: 258, nice: 258, chain: 4096, long: true},
 }
 
-// matchFinder holds both searches: a hash table over four byte prefixes with a
-// chain of earlier positions per bucket, and the skipping tables. Each is
-// allocated the first time a level that wants it runs, and positions everywhere
-// are stored offset by off.
+// matchFinder holds both searches: a chained hash over four byte prefixes and
+// the skipping tables. Positions everywhere are stored offset by off.
 type matchFinder struct {
 	head *[hashSize]int32
 	prev *[windowSize]int32

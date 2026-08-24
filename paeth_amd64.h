@@ -1,8 +1,7 @@
-// The Paeth predictor, shared by the filter selection sums and the forward
-// filters. Both compares are >=, which is the specification's tie order.
+// The Paeth predictor, shared by the selection sums and the forward filters.
 
-// One half of a block, X1 the smaller of a and b, X5 the larger, X6 the byte
-// above left, unpacked to words by UNPACK.
+// One half of a block: X1 min(a,b), X5 max(a,b), X6 above left, widened by
+// UNPACK.
 #define PAETHSSE(UNPACK, dst) \
 	MOVOU   X1, X7   \
 	UNPACK  X2, X7   \

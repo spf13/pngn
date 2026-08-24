@@ -9,8 +9,7 @@ DATA applyOnes<>+16(SB)/8, $0x0101010101010101
 DATA applyOnes<>+24(SB)/8, $0x0101010101010101
 GLOBL applyOnes<>(SB), RODATA|NOPTR, $32
 
-// filterDiffSSE writes a-b over whole sixteen byte blocks. Filtering reads the
-// row rather than its own output, so it runs at the full register width.
+// filterDiffSSE writes a-b over sixteen byte blocks.
 TEXT ·filterDiffSSE(SB), NOSPLIT, $0-80
 	MOVQ  dst_base+0(FP), DI
 	MOVQ  dst_len+8(FP), CX
@@ -60,8 +59,8 @@ done:
 	MOVQ AX, ret+72(FP)
 	RET
 
-// filterAvgSSE writes v - (a+b)/2 over sixteen byte blocks. PAVGB rounds up, so
-// the low bit of a xor b comes back off.
+// filterAvgSSE writes v - (a+b)/2 over sixteen byte blocks. PAVGB rounds up,
+// so the low bit of a xor b comes back off.
 TEXT ·filterAvgSSE(SB), NOSPLIT, $0-104
 	MOVQ  dst_base+0(FP), DI
 	MOVQ  dst_len+8(FP), CX

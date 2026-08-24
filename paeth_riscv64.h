@@ -1,7 +1,5 @@
-// The Paeth predictor, shared by the filter selection sums and the forward
-// filters. Both compares are <=, which is the specification's tie order. V21
-// and V22 are the smaller and the larger of a and b, V20 the byte above left,
-// and the predictor comes back in V23 as bytes.
+// The Paeth predictor, shared by the selection sums and the forward filters.
+// V21 min(a,b), V22 max(a,b), V20 above left, result V23 as bytes.
 
 #define PAETHRVV(vl) \
 	VMINUVV   V19, V18, V21          \

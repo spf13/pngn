@@ -111,8 +111,7 @@ func Encode(w io.Writer, m image.Image, opts ...*EncodeOptions) error {
 	return e.write(w)
 }
 
-// pick chooses the PNG color type and bit depth, the same way image/png does,
-// so that a decode and re-encode keeps the image's type.
+// pick chooses the PNG color type and bit depth the same way image/png does.
 func (e *encoder) pick() {
 	if pm, ok := e.m.(image.PalettedImage); ok {
 		if pal, ok := pm.ColorModel().(color.Palette); ok && len(pal) > 0 && len(pal) <= 256 {

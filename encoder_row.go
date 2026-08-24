@@ -5,9 +5,7 @@ import (
 	"image/color"
 )
 
-// row writes count samples of image row y into dst, packed as the color type
-// and bit depth ask for. The samples are taken at xOffset, xOffset+xStep and so
-// on, which is what an Adam7 pass needs.
+// row writes count samples of row y into dst, taken at xOffset every xStep.
 func (e *encoder) row(dst []byte, y, xOffset, xStep, count int) {
 	sy := e.bounds.Min.Y + y
 	sx := e.bounds.Min.X + xOffset
