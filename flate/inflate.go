@@ -104,10 +104,10 @@ func (d *Decompressor) Decompress(dst, src []byte, limit int) ([]byte, error) {
 		case 0:
 			out, err = d.stored(out, limit)
 		case 1:
-			out, err = d.block(out, fixedLitlen[:], fixedOffset[:], limit)
+			out, err = d.block(out, &fixedLitlen, &fixedOffset, limit)
 		case 2:
 			if err = d.dynamic(); err == nil {
-				out, err = d.block(out, d.litlen[:], d.offset[:], limit)
+				out, err = d.block(out, &d.litlen, &d.offset, limit)
 			}
 		default:
 			err = ErrCorrupt
@@ -284,7 +284,7 @@ func (d *Decompressor) dynamic() error {
 	return d.buildTable(d.offset[:], lens[hlit:], offsetBits, kindOffset)
 }
 
-func (d *Decompressor) block(out []byte, litlen, offset []uint32, limit int) ([]byte, error) {
+func (d *Decompressor) block(out []byte, litlen *[litlenEnough]uint32, offset *[offsetEnough]uint32, limit int) ([]byte, error) {
 	for {
 		if d.nbits < maxCodeLen {
 			d.refill()
