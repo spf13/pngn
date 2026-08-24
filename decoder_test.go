@@ -957,6 +957,10 @@ func testSumKernels(t *testing.T, tier string) {
 				if got, want := sumAverage(p, q, bpp, math.MaxInt), avgScalar(p, q, bpp); got != want {
 					t.Fatalf("sumAverage(%d bytes at %d, bpp %d) = %d, want %d", n, off, bpp, got, want)
 				}
+
+				if got, want := sumPaeth(p, q, bpp, math.MaxInt), paethScalar(p, q, bpp); got != want {
+					t.Fatalf("sumPaeth(%d bytes at %d, bpp %d) = %d, want %d", n, off, bpp, got, want)
+				}
 			}
 		}
 	}
@@ -971,9 +975,38 @@ func testSumKernels(t *testing.T, tier string) {
 		second(sumAbsKernel(big)),
 		second(sumDiffKernel(big, big)),
 		second(sumAvgKernel(big, big, big)),
+		second(sumPaethKernel(big, big, big, big)),
 	} {
 		if hasKernel(tier) != (k > 0) {
 			t.Fatalf("tier %s took %d bytes", tier, k)
+		}
+	}
+
+	testPaethTriples(t)
+}
+
+// testPaethTriples runs every (a, b, c) the predictor can be given through the
+// kernel, in blocks, against the scalar sum of the same block.
+func testPaethTriples(t *testing.T) {
+	const block = 1 << 13
+
+	v := make([]byte, block)
+	a := make([]byte, block)
+	b := make([]byte, block)
+	c := make([]byte, block)
+
+	for base := 0; base < 1<<24; base += block {
+		for i := range block {
+			n := base + i
+			a[i], b[i], c[i] = byte(n>>16), byte(n>>8), byte(n)
+			v[i] = byte(n * 7)
+		}
+
+		s, k := sumPaethKernel(v, a, b, c)
+
+		got := int(s) + sumPaethScalar(v[k:], a[k:], b[k:], c[k:])
+		if want := sumPaethScalar(v, a, b, c); got != want {
+			t.Fatalf("triples at %d = %d, want %d", base, got, want)
 		}
 	}
 }
@@ -991,6 +1024,22 @@ func avgScalar(cur, prev []byte, bpp int) int {
 
 	for i := n; i < len(cur); i++ {
 		sum += abs8(cur[i] - byte((int(cur[i-bpp])+int(prev[i]))/2))
+	}
+
+	return sum
+}
+
+// paethScalar is sumPaeth with no kernel and no early-out.
+func paethScalar(cur, prev []byte, bpp int) int {
+	n := min(bpp, len(cur))
+	sum := 0
+
+	for i := range n {
+		sum += abs8(cur[i] - prev[i])
+	}
+
+	for i := n; i < len(cur); i++ {
+		sum += abs8(cur[i] - paeth(cur[i-bpp], prev[i], prev[i-bpp]))
 	}
 
 	return sum
@@ -1047,6 +1096,10 @@ func testSumKernelsRandom(t *testing.T) {
 
 			if got, want := sumAverage(p, q, bpp, math.MaxInt), avgScalar(p, q, bpp); got != want {
 				t.Fatalf("sumAverage(%d, bpp %d) = %d, want %d", n, bpp, got, want)
+			}
+
+			if got, want := sumPaeth(p, q, bpp, math.MaxInt), paethScalar(p, q, bpp); got != want {
+				t.Fatalf("sumPaeth(%d, bpp %d) = %d, want %d", n, bpp, got, want)
 			}
 		}
 	}

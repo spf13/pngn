@@ -32,3 +32,14 @@ func sumAvgScalar(v, a, b []byte) int {
 
 	return sum
 }
+
+// sumPaethScalar is the reference the sumPaeth kernels match exactly.
+func sumPaethScalar(v, a, b, c []byte) int {
+	sum := 0
+
+	for i, x := range v {
+		sum += abs8(x - paeth(a[i], b[i], c[i]))
+	}
+
+	return sum
+}

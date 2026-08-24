@@ -233,6 +233,14 @@ func avgHead(cur, prev []byte, n int) int {
 
 func sumPaeth(cur, prev []byte, bpp, limit int) int {
 	n := min(bpp, len(cur))
+
+	if len(cur) > n {
+		if s, k := sumPaethKernel(cur[n:], cur, prev[n:], prev); k > 0 {
+			return sumDiffScalar(cur[:n], prev[:n]) + int(s) +
+				sumPaethScalar(cur[n+k:], cur[k:], prev[n+k:], prev[k:])
+		}
+	}
+
 	sum := 0
 
 	for i := range n {
