@@ -1,0 +1,60 @@
+//go:build riscv64 && riscv64.rva23u64 && !noasm
+
+#include "textflag.h"
+
+// func adler32RVV(state *[2]uint32, p []byte) int
+TEXT ·adler32RVV(SB), NOSPLIT, $0-40
+	MOV state+0(FP), X10
+	MOV p_base+8(FP), X11
+	MOV p_len+16(FP), X12
+
+	MOV     $0, X17
+	VSETVLI X0, E8, M1, TA, MA, X15
+	BLTU    X12, X15, done
+
+	MOVWU (X10), X13
+	MOVWU 4(X10), X14
+
+	VSETVLI X15, E32, M4, TA, MA, X16
+	VMVVX   X0, V0
+	VMVVX   X0, V4
+	VMVVX   X0, V8
+	VMVSX   X13, V0
+	VMVSX   X14, V8
+	VIDV    V24
+	VRSUBVX X15, V24, V24
+
+loop:
+	VSETVLI  X15, E8, M1, TA, MA, X16
+	VLE8V    (X11), V16
+	VSETVLI  X15, E32, M4, TA, MA, X16
+	VZEXTVF4 V16, V12
+	VADDVV   V0, V4, V4
+	VADDVV   V12, V0, V0
+	VMACCVV  V24, V12, V8
+
+	ADD  X15, X11, X11
+	ADD  X15, X17, X17
+	SUB  X15, X12, X12
+	BGEU X12, X15, loop
+
+	VMVSX     X0, V20
+	VREDSUMVS V20, V0, V20
+	VMVXS     V20, X18
+
+	VMVSX     X0, V20
+	VREDSUMVS V20, V4, V20
+	VMVXS     V20, X19
+
+	VMVSX     X0, V20
+	VREDSUMVS V20, V8, V20
+	VMVXS     V20, X20
+
+	MUL  X15, X19, X19
+	ADD  X20, X19, X19
+	MOVW X18, (X10)
+	MOVW X19, 4(X10)
+
+done:
+	MOV X17, ret+32(FP)
+	RET

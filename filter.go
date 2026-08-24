@@ -1,0 +1,256 @@
+package pngn
+
+import "math"
+
+// Filter types for filter method 0.
+const (
+	ftNone    = 0
+	ftSub     = 1
+	ftUp      = 2
+	ftAverage = 3
+	ftPaeth   = 4
+)
+
+// unfilter reconstructs cur in place. prev is the row above, all zero for the
+// first row of a pass, and bpp the byte distance to the pixel on the left.
+func unfilter(ft byte, cur, prev []byte, bpp int) error {
+	switch ft {
+	case ftNone:
+
+	case ftSub:
+		for i := bpp; i < len(cur); i++ {
+			cur[i] += cur[i-bpp]
+		}
+
+	case ftUp:
+		for i, b := range prev {
+			cur[i] += b
+		}
+
+	case ftAverage:
+		for i := range bpp {
+			cur[i] += prev[i] / 2
+		}
+
+		for i := bpp; i < len(cur); i++ {
+			cur[i] += byte((int(cur[i-bpp]) + int(prev[i])) / 2)
+		}
+
+	case ftPaeth:
+		for i := range bpp {
+			cur[i] += prev[i]
+		}
+
+		for i := bpp; i < len(cur); i++ {
+			cur[i] += paeth(cur[i-bpp], prev[i], prev[i-bpp])
+		}
+
+	default:
+		return invalid("filter type %d", ft)
+	}
+
+	return nil
+}
+
+// paeth is the predictor without its branches, identical to paethRef.
+func paeth(a, b, c byte) byte {
+	thresh := 3*int(c) - int(a) - int(b)
+	lo := int(min(a, b))
+	hi := int(max(a, b))
+
+	v := int(c)
+	if hi <= thresh {
+		v = lo
+	}
+
+	if thresh <= lo {
+		v = hi
+	}
+
+	return byte(v)
+}
+
+// paethRef is the predictor as section 9.4 writes it.
+func paethRef(a, b, c byte) byte {
+	pc := int(c)
+	pa := int(b) - pc
+	pb := int(a) - pc
+	pc = abs(pa + pb)
+	pa = abs(pa)
+	pb = abs(pb)
+
+	switch {
+	case pa <= pb && pa <= pc:
+		return a
+	case pb <= pc:
+		return b
+	}
+
+	return c
+}
+
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+
+	return v
+}
+
+// abs8 reads a filtered byte as the signed deviation it stands for.
+func abs8(v byte) int {
+	if v < 128 {
+		return int(v)
+	}
+
+	return 256 - int(v)
+}
+
+// chooseFilter returns the filter type to write a row with. FilterAdaptive
+// picks the smallest sum of absolute deviations.
+func chooseFilter(method FilterMethod, cur, prev []byte, bpp int) byte {
+	if method != FilterAdaptive {
+		return byte(method - FilterNone)
+	}
+
+	best, sum := byte(ftUp), sumUp(cur, prev, math.MaxInt)
+
+	if s := sumPaeth(cur, prev, bpp, sum); s < sum {
+		best, sum = ftPaeth, s
+	}
+
+	if s := sumNone(cur, sum); s < sum {
+		best, sum = ftNone, s
+	}
+
+	if s := sumSub(cur, bpp, sum); s < sum {
+		best, sum = ftSub, s
+	}
+
+	if s := sumAverage(cur, prev, bpp, sum); s < sum {
+		best = ftAverage
+	}
+
+	return best
+}
+
+func sumNone(cur []byte, limit int) int {
+	sum := 0
+
+	for _, v := range cur {
+		sum += abs8(v)
+		if sum >= limit {
+			return sum
+		}
+	}
+
+	return sum
+}
+
+func sumSub(cur []byte, bpp, limit int) int {
+	n := min(bpp, len(cur))
+
+	sum := 0
+
+	for _, v := range cur[:n] {
+		sum += abs8(v)
+	}
+
+	for i := n; i < len(cur); i++ {
+		sum += abs8(cur[i] - cur[i-bpp])
+		if sum >= limit {
+			return sum
+		}
+	}
+
+	return sum
+}
+
+func sumUp(cur, prev []byte, limit int) int {
+	sum := 0
+
+	for i, v := range cur {
+		sum += abs8(v - prev[i])
+		if sum >= limit {
+			return sum
+		}
+	}
+
+	return sum
+}
+
+func sumAverage(cur, prev []byte, bpp, limit int) int {
+	n := min(bpp, len(cur))
+	sum := 0
+
+	for i := range n {
+		sum += abs8(cur[i] - prev[i]/2)
+	}
+
+	for i := n; i < len(cur); i++ {
+		sum += abs8(cur[i] - byte((int(cur[i-bpp])+int(prev[i]))/2))
+		if sum >= limit {
+			return sum
+		}
+	}
+
+	return sum
+}
+
+func sumPaeth(cur, prev []byte, bpp, limit int) int {
+	n := min(bpp, len(cur))
+	sum := 0
+
+	for i := range n {
+		sum += abs8(cur[i] - prev[i])
+	}
+
+	for i := n; i < len(cur); i++ {
+		sum += abs8(cur[i] - paeth(cur[i-bpp], prev[i], prev[i-bpp]))
+		if sum >= limit {
+			return sum
+		}
+	}
+
+	return sum
+}
+
+// applyFilter writes the filtering of cur into dst, which unfilter reverses.
+func applyFilter(dst, cur, prev []byte, bpp int, ft byte) {
+	n := min(bpp, len(cur))
+
+	switch ft {
+	case ftNone:
+		copy(dst, cur)
+
+	case ftSub:
+		copy(dst[:n], cur[:n])
+
+		for i := n; i < len(cur); i++ {
+			dst[i] = cur[i] - cur[i-bpp]
+		}
+
+	case ftUp:
+		for i, v := range cur {
+			dst[i] = v - prev[i]
+		}
+
+	case ftAverage:
+		for i := range n {
+			dst[i] = cur[i] - prev[i]/2
+		}
+
+		for i := n; i < len(cur); i++ {
+			dst[i] = cur[i] - byte((int(cur[i-bpp])+int(prev[i]))/2)
+		}
+
+	case ftPaeth:
+		for i := range n {
+			dst[i] = cur[i] - prev[i]
+		}
+
+		for i := n; i < len(cur); i++ {
+			dst[i] = cur[i] - paeth(cur[i-bpp], prev[i], prev[i-bpp])
+		}
+	}
+}

@@ -1,0 +1,398 @@
+package flate
+
+import (
+	"encoding/binary"
+	"slices"
+)
+
+const maxOverread = 8
+
+// Decompressor holds the decode tables. Reuse one across streams; it is not
+// safe for concurrent use.
+type Decompressor struct {
+	src   []byte
+	pos   int
+	bits  uint64
+	nbits uint
+	zeros int
+	clean int
+
+	litlen  [litlenEnough]uint32
+	offset  [offsetEnough]uint32
+	precode [precodeEnough]uint32
+
+	lens   [numLitlenSyms + numOffsetSyms]uint8
+	count  [maxCodeLen + 1]int
+	sorted [numLitlenSyms + numOffsetSyms]uint16
+}
+
+// NewDecompressor returns a Decompressor ready to use.
+func NewDecompressor() *Decompressor { return new(Decompressor) }
+
+// Clean reports how many bytes of the last output came from input that was
+// really there, for a stream that ended early. It is -1 when none was invented.
+func (d *Decompressor) Clean() int { return d.clean }
+
+// mark records the output length at the first byte read past the input.
+func (d *Decompressor) mark(n int) {
+	if d.zeros != 0 && d.clean < 0 {
+		d.clean = n
+	}
+}
+
+func (d *Decompressor) refill() {
+	if d.pos+8 <= len(d.src) {
+		d.bits |= binary.LittleEndian.Uint64(d.src[d.pos:]) << d.nbits
+		d.pos += int(63-d.nbits) >> 3
+		d.nbits |= 56
+
+		return
+	}
+
+	d.refillSlow()
+}
+
+func (d *Decompressor) refillSlow() {
+	for d.nbits < 56 {
+		var b uint64
+
+		if d.pos < len(d.src) {
+			b = uint64(d.src[d.pos])
+			d.pos++
+		} else {
+			d.zeros++
+		}
+
+		d.bits |= b << d.nbits
+		d.nbits += 8
+	}
+}
+
+func (d *Decompressor) consumed() int {
+	return (d.pos*8 + d.zeros*8 - int(d.nbits) + 7) / 8
+}
+
+// Decompress appends the decompressed form of the raw DEFLATE stream src to
+// dst. A limit above zero bounds the output and stops with [ErrLimit]. Whatever
+// was decoded is returned even when the error is not nil.
+func (d *Decompressor) Decompress(dst, src []byte, limit int) ([]byte, error) {
+	d.src = src
+	d.pos = 0
+	d.bits = 0
+	d.nbits = 0
+	d.zeros = 0
+	d.clean = -1
+
+	out := dst
+
+	for {
+		d.refill()
+		d.mark(len(out))
+
+		if d.nbits < 3 || d.zeros > maxOverread {
+			return out, ErrTruncated
+		}
+
+		final := d.bits&1 != 0
+		btype := (d.bits >> 1) & 3
+		d.bits >>= 3
+		d.nbits -= 3
+
+		var err error
+
+		switch btype {
+		case 0:
+			out, err = d.stored(out, limit)
+		case 1:
+			out, err = d.block(out, fixedLitlen[:], fixedOffset[:], limit)
+		case 2:
+			if err = d.dynamic(); err == nil {
+				out, err = d.block(out, d.litlen[:], d.offset[:], limit)
+			}
+		default:
+			err = ErrCorrupt
+		}
+
+		if err != nil {
+			return out, err
+		}
+
+		if final {
+			if d.zeros*8 > int(d.nbits) {
+				return out, ErrTruncated
+			}
+
+			return out, nil
+		}
+	}
+}
+
+func (d *Decompressor) stored(out []byte, limit int) ([]byte, error) {
+	d.bits >>= d.nbits & 7
+	d.nbits &^= 7
+
+	if d.nbits < 32 {
+		d.refill()
+	}
+
+	if d.nbits < 32 {
+		return out, ErrTruncated
+	}
+
+	n := uint16(d.bits)
+	inv := uint16(d.bits >> 16)
+	d.bits >>= 32
+	d.nbits -= 32
+
+	if n != ^inv {
+		return out, ErrCorrupt
+	}
+
+	// Give the whole bytes still in the bit buffer back to the input. Only the
+	// real ones count; the rest are zeros refill invented past the end.
+	held := int(d.nbits) / 8
+	if held < d.zeros {
+		return out, ErrTruncated
+	}
+
+	d.pos -= held - d.zeros
+	d.bits = 0
+	d.nbits = 0
+	d.zeros = 0
+
+	if limit > 0 && len(out)+int(n) > limit {
+		return out, ErrLimit
+	}
+
+	if d.pos+int(n) > len(d.src) {
+		out = append(out, d.src[d.pos:]...)
+		d.clean = len(out)
+
+		return out, ErrTruncated
+	}
+
+	out = append(out, d.src[d.pos:d.pos+int(n)]...)
+	d.pos += int(n)
+
+	return out, nil
+}
+
+func (d *Decompressor) dynamic() error {
+	if d.nbits < 14 {
+		d.refill()
+	}
+
+	if d.nbits < 14 {
+		return ErrTruncated
+	}
+
+	hlit := int(d.bits&0x1f) + 257
+	hdist := int((d.bits>>5)&0x1f) + 1
+	hclen := int((d.bits>>10)&0xf) + 4
+	d.bits >>= 14
+	d.nbits -= 14
+
+	var pl [numPrecodeSyms]uint8
+
+	for i := range hclen {
+		if d.nbits < 3 {
+			d.refill()
+
+			if d.nbits < 3 {
+				return ErrTruncated
+			}
+		}
+
+		pl[precodeOrder[i]] = uint8(d.bits & 7)
+		d.bits >>= 3
+		d.nbits -= 3
+	}
+
+	if err := d.buildTable(d.precode[:], pl[:], precodeBits, kindPrecode); err != nil {
+		return err
+	}
+
+	n := hlit + hdist
+	lens := d.lens[:n]
+
+	for i := 0; i < n; {
+		if d.nbits < precodeBits+7 {
+			d.refill()
+
+			if d.zeros > maxOverread {
+				return ErrTruncated
+			}
+		}
+
+		e := d.precode[d.bits&precodeMask]
+		if entryOp(e) == opInvalid {
+			return ErrCorrupt
+		}
+
+		d.bits >>= entryBits(e)
+		d.nbits -= entryBits(e)
+
+		var rep int
+		var val uint8
+
+		switch sym := entryVal(e); {
+		case sym < 16:
+			lens[i] = uint8(sym)
+			i++
+
+			continue
+
+		case sym == 16:
+			if i == 0 {
+				return ErrCorrupt
+			}
+
+			rep = 3 + int(d.bits&3)
+			val = lens[i-1]
+			d.bits >>= 2
+			d.nbits -= 2
+
+		case sym == 17:
+			rep = 3 + int(d.bits&7)
+			d.bits >>= 3
+			d.nbits -= 3
+
+		default:
+			rep = 11 + int(d.bits&0x7f)
+			d.bits >>= 7
+			d.nbits -= 7
+		}
+
+		if i+rep > n {
+			return ErrCorrupt
+		}
+
+		for range rep {
+			lens[i] = val
+			i++
+		}
+	}
+
+	if lens[256] == 0 {
+		return ErrCorrupt
+	}
+
+	if err := d.buildTable(d.litlen[:], lens[:hlit], litlenBits, kindLitlen); err != nil {
+		return err
+	}
+
+	return d.buildTable(d.offset[:], lens[hlit:], offsetBits, kindOffset)
+}
+
+func (d *Decompressor) block(out []byte, litlen, offset []uint32, limit int) ([]byte, error) {
+	for {
+		if d.nbits < maxCodeLen {
+			d.refill()
+			d.mark(len(out))
+
+			if d.zeros > maxOverread {
+				return out, ErrTruncated
+			}
+		}
+
+		e := litlen[d.bits&litlenMask]
+		nb := entryBits(e)
+
+		if entryOp(e) == opSubtable {
+			sub := (d.bits >> litlenBits) & (1<<entryExtra(e) - 1)
+			e = litlen[entryVal(e)+uint32(sub)]
+			nb = litlenBits + entryBits(e)
+		}
+
+		d.bits >>= nb
+		d.nbits -= nb
+
+		switch entryOp(e) {
+		case opLiteral:
+			if limit > 0 && len(out) >= limit {
+				return out, ErrLimit
+			}
+
+			out = append(out, byte(entryVal(e)))
+
+			continue
+
+		case opEOB:
+			return out, nil
+
+		case opBase:
+
+		default:
+			return out, ErrCorrupt
+		}
+
+		length := int(entryVal(e))
+
+		if d.nbits < maxCodeLen+18 {
+			d.refill()
+			d.mark(len(out))
+
+			if d.zeros > maxOverread {
+				return out, ErrTruncated
+			}
+		}
+
+		if x := entryExtra(e); x != 0 {
+			length += int(d.bits & (1<<x - 1))
+			d.bits >>= x
+			d.nbits -= x
+		}
+
+		de := offset[d.bits&offsetMask]
+		nb = entryBits(de)
+
+		if entryOp(de) == opSubtable {
+			sub := (d.bits >> offsetBits) & (1<<entryExtra(de) - 1)
+			de = offset[entryVal(de)+uint32(sub)]
+			nb = offsetBits + entryBits(de)
+		}
+
+		d.bits >>= nb
+		d.nbits -= nb
+
+		if entryOp(de) != opBase {
+			return out, ErrCorrupt
+		}
+
+		dist := int(entryVal(de))
+
+		if x := entryExtra(de); x != 0 {
+			dist += int(d.bits & (1<<x - 1))
+			d.bits >>= x
+			d.nbits -= x
+		}
+
+		if dist > len(out) {
+			return out, ErrCorrupt
+		}
+
+		if limit > 0 && len(out)+length > limit {
+			return out, ErrLimit
+		}
+
+		out = appendMatch(out, dist, length)
+	}
+}
+
+func appendMatch(out []byte, dist, length int) []byte {
+	n := len(out)
+
+	if n+length > cap(out) {
+		out = slices.Grow(out, length)
+	}
+
+	out = out[:n+length]
+
+	// The source grows as the destination is written, so a match that overlaps
+	// itself doubles rather than being copied a byte at a time.
+	for i := 0; i < length; {
+		i += copy(out[n+i:n+length], out[n-dist:n+i])
+	}
+
+	return out
+}
