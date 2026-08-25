@@ -1516,3 +1516,67 @@ func testSumKernelsRandom(t *testing.T) {
 		}
 	}
 }
+
+// TestAnimated covers the acTL scan against every file of the corpus, with
+// DecodeAll's own frame count as the oracle.
+func TestAnimated(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("testdata", "*.png"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no corpus: %v", err)
+	}
+
+	var apng, still int
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got, aerr := Animated(bytes.NewReader(data))
+		anim, derr := DecodeAll(bytes.NewReader(data))
+
+		if aerr != nil {
+			if derr == nil {
+				t.Errorf("%s: Animated says %v but DecodeAll read it", f, aerr)
+			}
+
+			continue
+		}
+
+		if derr != nil {
+			continue
+		}
+
+		if want := len(anim.Image) > 1; want && !got {
+			t.Errorf("%s: Animated false, but DecodeAll made %d frames", f, len(anim.Image))
+		}
+
+		if got {
+			apng++
+		} else {
+			still++
+		}
+	}
+
+	if apng == 0 || still == 0 {
+		t.Fatalf("%d animated and %d still, want both kinds", apng, still)
+	}
+	t.Logf("%d animated, %d still", apng, still)
+}
+
+func TestAnimatedNotPNG(t *testing.T) {
+	for _, c := range []struct{ name, data string }{
+		{"empty", ""},
+		{"short", "\x89PNG"},
+		{"jpeg", "\xff\xd8\xff\xe0"},
+	} {
+		if _, err := Animated(strings.NewReader(c.data)); err == nil {
+			t.Errorf("%s: no error", c.name)
+		}
+	}
+
+	// A truncated PNG is a still image, not an error.
+	if got, err := Animated(strings.NewReader(signature + "\x00\x00")); err != nil || got {
+		t.Errorf("truncated gave %v %v, want false and no error", got, err)
+	}
+}

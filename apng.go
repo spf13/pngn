@@ -699,3 +699,35 @@ func changed(prev, cur image.Image) image.Rectangle {
 
 	return image.Rect(minX, minY, maxX+1, maxY+1)
 }
+
+// Animated reports whether r holds an APNG, reading no further than the acTL
+// chunk an animation declares before its first frame.
+func Animated(r io.Reader) (bool, error) {
+	var head [len(signature)]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return false, invalid("bad signature")
+	}
+
+	if string(head[:]) != signature {
+		return false, invalid("bad signature")
+	}
+
+	var hdr [8]byte
+	for {
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			return false, nil
+		}
+
+		switch binary.BigEndian.Uint32(hdr[4:]) {
+		case chunkacTL:
+			return true, nil
+		case chunkIDAT, chunkIEND:
+			return false, nil
+		}
+
+		skip := int64(binary.BigEndian.Uint32(hdr[:4])) + 4
+		if _, err := io.CopyN(io.Discard, r, skip); err != nil {
+			return false, nil
+		}
+	}
+}
