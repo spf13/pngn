@@ -284,8 +284,148 @@ func (d *Decompressor) dynamic() error {
 	return d.buildTable(d.offset[:], lens[hlit:], offsetBits, kindOffset)
 }
 
+// fastSlack is the most one fast iteration writes, a longest match rounded up
+// to a whole word plus three literals.
+const fastSlack = maxMatch + 8 + 3
+
+// wordCopyMax is the longest match copied a word at a time; past it the call to
+// memmove is cheaper than the loop.
+const wordCopyMax = 32
+
+func (d *Decompressor) fast(out []byte, litlen *[litlenEnough]uint32, offset *[offsetEnough]uint32, limit int) ([]byte, bool, error) {
+	n := len(out)
+
+	if cap(out)-n < fastSlack {
+		out = slices.Grow(out, fastSlack)
+	}
+
+	buf := out[:cap(out)]
+	end := len(buf) - fastSlack
+
+	if limit > 0 && limit-fastSlack < end {
+		end = limit - fastSlack
+	}
+
+	d.refill()
+	e := litlen[d.bits&litlenMask]
+
+	for n <= end && d.pos+8 <= len(d.src) {
+		nb := entryBits(e)
+
+		if entryOp(e) == opSubtable {
+			sub := (d.bits >> litlenBits) & (1<<entryExtra(e) - 1)
+			e = litlen[entryVal(e)+uint32(sub)]
+			nb = litlenBits + entryBits(e)
+		}
+
+		d.bits >>= nb
+		d.nbits -= nb
+
+		switch entryOp(e) {
+		case opLiteral:
+			lit := byte(entryVal(e))
+			e = litlen[d.bits&litlenMask]
+
+			if entryOp(e) == opLiteral {
+				buf[n] = lit
+				n++
+				lit = byte(entryVal(e))
+				d.bits >>= entryBits(e)
+				d.nbits -= entryBits(e)
+				e = litlen[d.bits&litlenMask]
+
+				if entryOp(e) == opLiteral {
+					buf[n] = lit
+					n++
+					lit = byte(entryVal(e))
+					d.bits >>= entryBits(e)
+					d.nbits -= entryBits(e)
+					e = litlen[d.bits&litlenMask]
+				}
+			}
+
+			d.refill()
+
+			buf[n] = lit
+			n++
+
+			continue
+
+		case opEOB:
+			return buf[:n], true, nil
+
+		case opBase:
+
+		default:
+			return buf[:n], false, ErrCorrupt
+		}
+
+		length := int(entryVal(e))
+
+		if x := entryExtra(e); x != 0 {
+			length += int(d.bits & (1<<x - 1))
+			d.bits >>= x
+			d.nbits -= x
+		}
+
+		de := offset[d.bits&offsetMask]
+		nb = entryBits(de)
+
+		if entryOp(de) == opSubtable {
+			sub := (d.bits >> offsetBits) & (1<<entryExtra(de) - 1)
+			de = offset[entryVal(de)+uint32(sub)]
+			nb = offsetBits + entryBits(de)
+		}
+
+		d.bits >>= nb
+		d.nbits -= nb
+
+		if entryOp(de) != opBase {
+			return buf[:n], false, ErrCorrupt
+		}
+
+		dist := int(entryVal(de))
+
+		if x := entryExtra(de); x != 0 {
+			dist += int(d.bits & (1<<x - 1))
+			d.bits >>= x
+			d.nbits -= x
+		}
+
+		if dist > n {
+			return buf[:n], false, ErrCorrupt
+		}
+
+		d.refill()
+		e = litlen[d.bits&litlenMask]
+
+		if dist >= 8 && length <= wordCopyMax {
+			for i := 0; i < length; i += 8 {
+				binary.LittleEndian.PutUint64(buf[n+i:], binary.LittleEndian.Uint64(buf[n+i-dist:]))
+			}
+		} else {
+			for i := 0; i < length; {
+				i += copy(buf[n+i:n+length], buf[n-dist:n+i])
+			}
+		}
+
+		n += length
+	}
+
+	return buf[:n], false, nil
+}
+
 func (d *Decompressor) block(out []byte, litlen *[litlenEnough]uint32, offset *[offsetEnough]uint32, limit int) ([]byte, error) {
 	for {
+		if d.pos+8 <= len(d.src) && (limit <= 0 || len(out)+fastSlack <= limit) {
+			var done bool
+			var err error
+
+			if out, done, err = d.fast(out, litlen, offset, limit); done || err != nil {
+				return out, err
+			}
+		}
+
 		if d.nbits < maxCodeLen {
 			d.refill()
 			d.mark(len(out))
