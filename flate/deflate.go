@@ -242,20 +242,25 @@ outer:
 			}
 
 			short := int(table[hs] - base)
-			cand := long[hl]
+			cand := long[hl][0]
 
 			next := le64(src, nextS)
 			here := int32(s) + base
 			table[hs] = here
-			long[hl][0], long[hl][1] = here, cand[0]
+			long[hl].push2(here)
 
 			hs, hl = hash4(next), hash7(next)
 			ahead := int32(nextS) + base
 
 			t, l = 0, 0
 
-			for _, v := range cand[:2] {
-				if c := int(v - base); uint(s-c-1) < windowSize && uint32(cv) == le32(src, c) {
+			w := cand
+
+			for range 2 {
+				c := int(int32(w) - base)
+				w >>= 32
+
+				if uint(s-c-1) < windowSize && uint32(cv) == le32(src, c) {
 					if n := extend(src, c, s); n > l {
 						t, l = c, n
 					}
@@ -270,8 +275,7 @@ outer:
 
 			if l != 0 {
 				table[hs] = ahead
-				e := &long[hl]
-				e[0], e[1] = ahead, e[0]
+				long[hl].push2(ahead)
 
 				if c := s + 1 - repeat; cfg.rep && uint(repeat-1) < windowSize && c >= 0 &&
 					le32(src, c) == uint32(cv>>8) {
@@ -282,10 +286,13 @@ outer:
 					}
 				}
 
-				cand = long[hl]
+				w = long[hl][0]
 
-				for _, v := range cand[:2] {
-					if c := int(v - base); uint(nextS-c-1) < windowSize && le32(src, c) == uint32(next) {
+				for range 2 {
+					c := int(int32(w) - base)
+					w >>= 32
+
+					if uint(nextS-c-1) < windowSize && le32(src, c) == uint32(next) {
 						if n := extend(src, c, nextS); n > l {
 							t, l, s = c, n, nextS
 						}
@@ -305,11 +312,13 @@ outer:
 		if sAt := s + l; sAt < sLimit {
 			const skipStart = 2
 
-			cand := long[hash7(le64(src, sAt))]
+			w := long[hash7(le64(src, sAt))][0]
 			s2 := s + skipStart
 
-			for _, v := range cand[:2] {
-				t2 := int(v-base) - l + skipStart
+			for range 2 {
+				t2 := int(int32(w)-base) - l + skipStart
+				w >>= 32
+
 				if off := s2 - t2; uint(off-1) < windowSize && t2 >= 0 {
 					if n := matchLen(src[t2:], src[s2:], min(len(src)-s2, maxMatch)); n > l {
 						t, l, s = t2, n, s2
@@ -345,10 +354,8 @@ outer:
 			hl, hl2 := hash7(v), hash7(v>>8)
 
 			table[hash4(v)] = here
-			e := &long[hl]
-			e[0], e[1] = here, e[0]
-			e2 := &long[hl2]
-			e2[0], e2[1] = here+1, e2[0]
+			long[hl].push2(here)
+			long[hl2].push2(here + 1)
 		}
 
 		cv = le64(src, s)

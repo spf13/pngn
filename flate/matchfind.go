@@ -72,8 +72,18 @@ type matchFinder struct {
 	wide bool
 }
 
-// slot is the four most recent positions a long hash has seen.
-type slot [4]int32
+// slot is the four most recent positions a long hash has seen, two to a word.
+type slot [2]uint64
+
+func (e *slot) push2(here int32) {
+	e[0] = e[0]<<32 | uint64(uint32(here))
+}
+
+func (e *slot) push(here int32) {
+	w0, w1 := e[0], e[1]
+	e[1] = w0>>32 | w1<<32
+	e[0] = w0<<32 | uint64(uint32(here))
+}
 
 func (m *matchFinder) chain(n int, wide bool) {
 	if m.head == nil {
@@ -133,11 +143,11 @@ func (m *matchFinder) longs() *[longSize]slot {
 }
 
 func le32(src []byte, pos int) uint32 {
-	return binary.LittleEndian.Uint32(src[pos:])
+	return binary.LittleEndian.Uint32(src[pos : pos+4])
 }
 
 func le64(src []byte, pos int) uint64 {
-	return binary.LittleEndian.Uint64(src[pos:])
+	return binary.LittleEndian.Uint64(src[pos : pos+8])
 }
 
 func hashChain(v uint64) uint32 {
@@ -167,12 +177,15 @@ func (m *matchFinder) insert(src []byte, pos int) int {
 		v := le64(src, pos)
 		h = hashChain(v)
 
-		e := &m.long[hash7(v)]
-		e[0], e[1], e[2], e[3] = here, e[0], e[1], e[2]
+		m.long[hash7(v)].push(here)
 	} else {
 		h = hashChain(uint64(le32(src, pos)))
 	}
 
+	return m.link(pos, h, here)
+}
+
+func (m *matchFinder) link(pos int, h uint32, here int32) int {
 	h &= hashSize - 1
 
 	prev := m.head[h]
@@ -183,6 +196,32 @@ func (m *matchFinder) insert(src []byte, pos int) int {
 }
 
 func (m *matchFinder) catchUp(src []byte, pos int) {
+	if m.next < pos {
+		m.fill(src, pos)
+	}
+}
+
+func (m *matchFinder) fill(src []byte, pos int) {
+	if m.wide {
+		head, prev, long, off := m.head, m.prev, m.long, m.off
+		end := min(pos, len(src)-7)
+		win := src[:end+7]
+		n := m.next
+
+		for ; n < end; n++ {
+			v := le64(win, n)
+			here := int32(n) + off
+
+			long[hash7(v)].push(here)
+
+			h := hashChain(v)
+			prev[n&windowMask] = head[h]
+			head[h] = here
+		}
+
+		m.next = n
+	}
+
 	for ; m.next < pos; m.next++ {
 		if m.next+4 <= len(src) {
 			m.insert(src, m.next)
@@ -203,11 +242,18 @@ func (m *matchFinder) search(src []byte, pos int, cfg level, chain int) (int, in
 	head := le32(src, pos)
 	best, dist := minMatch-1, 0
 
-	if m.wide && pos+8 <= len(src) {
-		e := &m.long[hash7(le64(src, pos))&(longSize-1)]
+	off := m.off
+	here := int32(pos) + off
 
-		for _, c := range e {
-			if t := int(c - m.off); uint(pos-t-1) < windowSize && le32(src, t) == head {
+	var h uint32
+
+	if m.wide && pos+8 <= len(src) {
+		v := le64(src, pos)
+		e := &m.long[hash7(v)]
+		w0, w1 := e[0], e[1]
+
+		for _, c := range [4]int32{int32(w0), int32(w0 >> 32), int32(w1), int32(w1 >> 32)} {
+			if t := int(c - off); uint(pos-t-1) < windowSize && le32(src, t) == head {
 				if n := matchLen(src[t:], src[pos:], most); n > best {
 					best, dist = n, pos-t
 
@@ -217,16 +263,21 @@ func (m *matchFinder) search(src []byte, pos int, cfg level, chain int) (int, in
 				}
 			}
 		}
+
+		e.push(here)
+		h = hashChain(v)
+	} else {
+		h = hashChain(uint64(head))
 	}
 
-	cand := m.insert(src, pos)
+	cand := m.link(pos, h, here)
 	m.next = pos + 1
 
 	if best >= cfg.nice || best >= most {
 		return best, dist
 	}
 
-	tail := src[pos+best]
+	prev, tail := m.prev, src[pos+best]
 
 	for uint(pos-cand-1) < windowSize && chain > 0 {
 		chain--
@@ -243,7 +294,7 @@ func (m *matchFinder) search(src []byte, pos int, cfg level, chain int) (int, in
 			}
 		}
 
-		next := int(m.prev[cand&windowMask] - m.off)
+		next := int(prev[cand&windowMask] - off)
 		if next >= cand {
 			break
 		}
