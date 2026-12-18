@@ -3,30 +3,30 @@
 #include "textflag.h"
 
 // One pixel: X0 left, X1 above left, X2 above, X3 own bytes. X2 and X3 become
-// the next X1 and X0.
+// the next X1 and X0. The threshold 3c-a-b is taken as (3c-b)-a, so that only
+// one subtraction waits on the pixel to the left.
 #define PAETH \
 	PUNPCKLBW X15, X2 \
 	PUNPCKLBW X15, X3 \
+	MOVOU     X1, X6  \
+	PADDW     X1, X6  \
+	PADDW     X1, X6  \
+	PSUBW     X2, X6  \
 	MOVOU     X0, X4  \
 	PMINSW    X2, X4  \
 	MOVOU     X0, X5  \
 	PMAXSW    X2, X5  \
-	MOVOU     X1, X6  \
-	PADDW     X1, X6  \
-	PADDW     X1, X6  \
-	PSUBW     X4, X6  \
-	PSUBW     X5, X6  \
+	PSUBW     X0, X6  \
 	MOVOU     X5, X7  \
 	PCMPGTW   X6, X7  \
-	MOVOU     X7, X8  \
-	PAND      X1, X8  \
+	PCMPGTW   X4, X6  \
+	MOVOU     X1, X8  \
+	PAND      X7, X8  \
 	PANDN     X4, X7  \
 	POR       X7, X8  \
-	MOVOU     X6, X7  \
-	PCMPGTW   X4, X7  \
-	PAND      X7, X8  \
-	PANDN     X5, X7  \
-	POR       X7, X8  \
+	PAND      X6, X8  \
+	PANDN     X5, X6  \
+	POR       X6, X8  \
 	PADDB     X8, X3  \
 	MOVOU     X2, X1  \
 	MOVOU     X3, X0  \
@@ -353,4 +353,66 @@ loop:
 
 done:
 	MOVQ AX, ret+24(FP)
+	RET
+
+// PAETHAVX is PAETH in three operand form, with no copies left on the path
+// from one pixel to the next.
+#define PAETHAVX \
+	VPUNPCKLBW X15, X2, X2 \
+	VPUNPCKLBW X15, X3, X3 \
+	VPADDW     X1, X1, X6  \
+	VPADDW     X1, X6, X6  \
+	VPSUBW     X2, X6, X6  \
+	VPMINSW    X2, X0, X4  \
+	VPMAXSW    X2, X0, X5  \
+	VPSUBW     X0, X6, X6  \
+	VPCMPGTW   X6, X5, X7  \
+	VPCMPGTW   X4, X6, X6  \
+	VPAND      X7, X1, X8  \
+	VPANDN     X4, X7, X7  \
+	VPOR       X7, X8, X8  \
+	VPAND      X6, X8, X8  \
+	VPANDN     X5, X6, X6  \
+	VPOR       X6, X8, X8  \
+	VPADDB     X8, X3, X0  \
+	VMOVDQA    X2, X1      \
+	VPACKUSWB  X0, X0, X3
+
+// unfilterPaeth4AVX is unfilterPaeth4SSE with PAETHAVX.
+TEXT ·unfilterPaeth4AVX(SB), NOSPLIT, $0-56
+	PAETHHEAD($4)
+	JB done
+
+loop:
+	MOVL (BX)(AX*1), X2
+	MOVL (SI)(AX*1), X3
+	PAETHAVX
+	MOVL X3, (SI)(AX*1)
+	ADDQ $4, AX
+	CMPQ AX, CX
+	JBE  loop
+
+done:
+	MOVQ AX, ret+48(FP)
+	RET
+
+// unfilterPaeth3AVX is unfilterPaeth3SSE with PAETHAVX.
+TEXT ·unfilterPaeth3AVX(SB), NOSPLIT, $0-56
+	PAETHHEAD($4)
+	JB done
+
+loop:
+	MOVL (BX)(AX*1), X2
+	MOVL (SI)(AX*1), X3
+	PAETHAVX
+	MOVL X3, DX
+	MOVW DX, (SI)(AX*1)
+	SHRL $16, DX
+	MOVB DX, 2(SI)(AX*1)
+	ADDQ $3, AX
+	CMPQ AX, CX
+	JBE  loop
+
+done:
+	MOVQ AX, ret+48(FP)
 	RET

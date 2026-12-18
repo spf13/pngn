@@ -155,6 +155,8 @@ func (d *decoder) convert(dst, cdat []byte, count int) {
 
 	case cbGA8:
 		src := cdat[:2*count]
+		n := expandKernel(dst, src, &expandGA8, 8) / 4
+		src, dst = src[2*n:], dst[4*n:]
 
 		for len(src) >= 2 && len(dst) >= 4 {
 			v := src[0]
@@ -166,6 +168,8 @@ func (d *decoder) convert(dst, cdat []byte, count int) {
 	case cbTC8:
 		if !d.useTransparent {
 			src := cdat[:3*count]
+			n := expandKernel(dst, src, &expandRGB8, 12) / 4
+			src, dst = src[3*n:], dst[4*n:]
 
 			for len(src) >= 3 && len(dst) >= 4 {
 				dst[0], dst[1], dst[2], dst[3] = src[0], src[1], src[2], 0xff
@@ -239,6 +243,8 @@ func (d *decoder) convert(dst, cdat []byte, count int) {
 
 	case cbGA16:
 		src := cdat[:4*count]
+		n := expandKernel(dst, src, &expandGA16, 8) / 8
+		src, dst = src[4*n:], dst[8*n:]
 
 		for len(src) >= 4 && len(dst) >= 8 {
 			h, l := src[0], src[1]
@@ -254,6 +260,9 @@ func (d *decoder) convert(dst, cdat []byte, count int) {
 		src := cdat[:6*count]
 
 		if !d.useTransparent {
+			n := expandKernel(dst, src, &expandRGB16, 12) / 8
+			src, dst = src[6*n:], dst[8*n:]
+
 			for len(src) >= 6 && len(dst) >= 8 {
 				copy(dst[:6], src[:6])
 				dst[6], dst[7] = 0xff, 0xff
@@ -329,3 +338,22 @@ func (d *decoder) convertSubByte(dst, cdat []byte, count int, gray bool) {
 		}
 	}
 }
+
+// Shuffle and fill masks for expandKernel: sixteen PSHUFB indexes, where 0x80
+// writes a zero, then sixteen bytes or-ed in.
+var (
+	expandRGB8 = [32]byte{
+		0, 1, 2, 0x80, 3, 4, 5, 0x80, 6, 7, 8, 0x80, 9, 10, 11, 0x80,
+		0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff,
+	}
+	expandGA8 = [32]byte{
+		0, 0, 0, 1, 2, 2, 2, 3, 4, 4, 4, 5, 6, 6, 6, 7,
+	}
+	expandRGB16 = [32]byte{
+		0, 1, 2, 3, 4, 5, 0x80, 0x80, 6, 7, 8, 9, 10, 11, 0x80, 0x80,
+		0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0xff, 0xff,
+	}
+	expandGA16 = [32]byte{
+		0, 1, 0, 1, 0, 1, 2, 3, 4, 5, 4, 5, 4, 5, 6, 7,
+	}
+)

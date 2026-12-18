@@ -39,6 +39,12 @@ func unfilterPaeth3SSE(cur, prev []byte) int
 func unfilterPaeth4SSE(cur, prev []byte) int
 
 //go:noescape
+func unfilterPaeth3AVX(cur, prev []byte) int
+
+//go:noescape
+func unfilterPaeth4AVX(cur, prev []byte) int
+
+//go:noescape
 func unfilterPaeth6SSE(cur, prev []byte) int
 
 //go:noescape
@@ -47,6 +53,13 @@ func unfilterPaeth8SSE(cur, prev []byte) int
 func unfilterPaethKernel(cur, prev []byte, bpp int) int {
 	if len(prev) < len(cur) {
 		return 0
+	}
+
+	switch {
+	case bpp == 3 && hasAVX2:
+		return unfilterPaeth3AVX(cur, prev)
+	case bpp == 4 && hasAVX2:
+		return unfilterPaeth4AVX(cur, prev)
 	}
 
 	switch bpp {

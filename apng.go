@@ -310,14 +310,7 @@ func (d *decoder) imageFrom(w, h int, data []byte) (image.Image, error) {
 	sub.width, sub.height = w, h
 	sub.meta, sub.metaOnly = nil, false
 
-	raw, err := sub.inflate(data)
-	if err != nil {
-		return nil, err
-	}
-
-	defer putRaw(raw)
-
-	return sub.render(raw)
+	return sub.pixels(data)
 }
 
 func newCanvas(depth, w, h int) draw.Image {

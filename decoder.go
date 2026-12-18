@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"runtime"
 	"sync"
 
 	"github.com/gen2brain/pngn/flate"
@@ -176,14 +177,7 @@ func (d *decoder) decode(data []byte) (image.Image, error) {
 		return nil, invalid("no IDAT chunk")
 	}
 
-	raw, err := d.inflate(idat)
-	if err != nil {
-		return nil, err
-	}
-
-	defer putRaw(raw)
-
-	return d.render(raw)
+	return d.pixels(idat)
 }
 
 // walk stops at the color model when header is set, and otherwise returns the
@@ -200,8 +194,6 @@ func (d *decoder) walk(data []byte, header, partial bool) ([]byte, error) {
 	c := chunkReader{data: data, off: len(signature), prefix: partial, ignoreCRC: d.ignoreCRC, salvage: d.partial && !partial}
 
 	var idat []byte
-	var parts [][]byte
-	var total int
 
 	for {
 		typ, payload, err := c.next()
@@ -290,15 +282,14 @@ func (d *decoder) walk(data []byte, header, partial bool) ([]byte, error) {
 				continue
 			}
 
-			switch {
-			case idat == nil && parts == nil:
+			// The payloads are joined where they lie: a payload's capacity
+			// runs to the end of data, so each append moves the next one
+			// down over the chunk framing already read. data is the
+			// decoder's own copy.
+			if idat == nil {
 				idat = payload
-			case parts == nil:
-				parts = [][]byte{idat, payload}
-				total = len(idat) + len(payload)
-			default:
-				parts = append(parts, payload)
-				total += len(payload)
+			} else {
+				idat = append(idat, payload...)
 			}
 
 			d.stage = dsIDAT
@@ -336,13 +327,6 @@ func (d *decoder) walk(data []byte, header, partial bool) ([]byte, error) {
 
 		if d.stage == dsIEND {
 			break
-		}
-	}
-
-	if parts != nil {
-		idat = make([]byte, 0, total)
-		for _, p := range parts {
-			idat = append(idat, p...)
 		}
 	}
 
@@ -579,13 +563,11 @@ func rowStart(cb, width, height, interlace, n int) int {
 
 // inflatePartial keeps the whole rows a truncated stream produced from input
 // that was really there, and blanks the rest.
-func (d *decoder) inflatePartial(buf, idat []byte, size int) ([]byte, error) {
+func (d *decoder) inflatePartial(buf, idat []byte) ([]byte, error) {
 	dec := flate.NewDecompressor()
 
-	raw, err := dec.DecompressZlib(buf[:0], idat, size)
+	raw, err := dec.DecompressZlib(buf[:0], idat, len(buf))
 	if err != nil && errors.Is(err, flate.ErrLimit) {
-		putRaw(buf)
-
 		return nil, invalid("too much pixel data")
 	}
 
@@ -595,26 +577,83 @@ func (d *decoder) inflatePartial(buf, idat []byte, size int) ([]byte, error) {
 	}
 
 	n := rowStart(d.cb, d.width, d.height, d.interlace, good)
-	raw = raw[:size]
+	raw = raw[:len(buf)]
 
 	clear(raw[n:])
 
 	return raw, nil
 }
 
-func (d *decoder) inflate(idat []byte) ([]byte, error) {
+// streamStep is how much output the inflater produces between handing rows
+// to be reconstructed, small enough for them to still be in cache.
+const streamStep = 64 << 10
+
+// workerMin is the least filtered data worth reconstructing on a second
+// goroutine while the first one inflates.
+const workerMin = 1 << 20
+
+// pixels inflates the image data and reconstructs it into an image. Rows are
+// reconstructed as soon as the inflater is done reading them, on a second
+// goroutine when there is a spare processor and enough data.
+func (d *decoder) pixels(idat []byte) (image.Image, error) {
 	size := d.rawSize()
 	buf := getRaw(size)
 
+	defer putRaw(buf)
+
+	r := d.newRows()
+
 	if d.partial {
-		return d.inflatePartial(buf, idat, size)
+		raw, err := d.inflatePartial(buf, idat)
+		if err != nil {
+			return nil, err
+		}
+
+		return r.finish(raw)
 	}
 
-	raw, err := flate.DecompressZlib(buf[:0], idat, size)
+	type span struct {
+		out  []byte
+		upto int
+	}
+
+	var work chan span
+	var done chan struct{}
+
+	if size >= workerMin && runtime.GOMAXPROCS(0) > 1 {
+		work = make(chan span, 16)
+		done = make(chan struct{})
+
+		go func() {
+			defer close(done)
+
+			for s := range work {
+				r.advance(s.out, s.upto)
+			}
+		}()
+	}
+
+	raw, err := flate.DecompressZlibFunc(buf[:0], idat, size, streamStep, func(out []byte, final bool) error {
+		upto := len(out) - flate.WindowSize
+		if final {
+			upto = len(out)
+		}
+
+		if work != nil {
+			work <- span{out, upto}
+		} else {
+			r.advance(out, upto)
+		}
+
+		return nil
+	})
+
+	if work != nil {
+		close(work)
+		<-done
+	}
+
 	if err != nil {
-
-		putRaw(buf)
-
 		if errors.Is(err, flate.ErrLimit) {
 			return nil, invalid("too much pixel data")
 		}
@@ -623,61 +662,123 @@ func (d *decoder) inflate(idat []byte) ([]byte, error) {
 	}
 
 	if len(raw) != size {
-		putRaw(buf)
-
 		return nil, invalid("not enough pixel data")
 	}
 
-	return raw, nil
+	if r.err != nil {
+		return nil, r.err
+	}
+
+	return r.image(), nil
 }
 
-func (d *decoder) render(raw []byte) (image.Image, error) {
-	t := d.newTarget()
-	bpp := max(d.bitsPerPixel()/8, 1)
+// rows reconstructs the filtered image data a row at a time, in place, and
+// writes each row into the image.
+type rows struct {
+	d    *decoder
+	t    *target
+	bpp  int
+	zero []byte
+	last int
 
-	zero := make([]byte, d.rowBytes(d.width))
+	pass, y  int
+	w, h, rb int
+	xOffset  int
+	xStep    int
+	yOffset  int
+	yStep    int
+	off      int
+	prev     []byte
+	err      error
+}
 
-	off := 0
-	last := 1
+func (d *decoder) newRows() *rows {
+	r := &rows{
+		d:    d,
+		t:    d.newTarget(),
+		bpp:  max(d.bitsPerPixel()/8, 1),
+		zero: make([]byte, d.rowBytes(d.width)),
+		last: 1,
+		pass: -1,
+	}
 
 	if d.interlace == itAdam7 {
-		last = numPasses
+		r.last = numPasses
 	}
 
-	for pass := range last {
-		w, h := d.width, d.height
-		xOffset, xStep, yOffset, yStep := 0, 1, 0, 1
+	r.nextPass()
 
-		if d.interlace == itAdam7 {
-			w, h = passSize(pass, d.width, d.height)
-			p := passes[pass]
-			xOffset, xStep, yOffset, yStep = p.xOffset, p.xStep, p.yOffset, p.yStep
+	return r
+}
+
+// nextPass moves to the first row of the next pass that has any pixels.
+func (r *rows) nextPass() {
+	for r.pass++; r.pass < r.last; r.pass++ {
+		r.w, r.h = r.d.width, r.d.height
+		r.xOffset, r.xStep, r.yOffset, r.yStep = 0, 1, 0, 1
+
+		if r.d.interlace == itAdam7 {
+			r.w, r.h = passSize(r.pass, r.d.width, r.d.height)
+			p := passes[r.pass]
+			r.xOffset, r.xStep, r.yOffset, r.yStep = p.xOffset, p.xStep, p.yOffset, p.yStep
 		}
 
-		if w == 0 || h == 0 {
-			continue
-		}
-
-		rb := d.rowBytes(w)
-		prev := zero[:rb]
-
-		for y := range h {
-			cur := raw[off+1 : off+1+rb]
-
-			if err := unfilter(raw[off], cur, prev, bpp); err != nil {
-				return nil, err
-			}
-
-			d.convertRow(t, cur, yOffset+y*yStep, xOffset, xStep, w)
-
-			prev = cur
-			off += 1 + rb
+		if r.w != 0 && r.h != 0 {
+			break
 		}
 	}
+
+	r.y = 0
+	r.rb = r.d.rowBytes(r.w)
+	r.prev = r.zero[:min(r.rb, len(r.zero))]
+}
+
+// advance reconstructs every row that lies wholly before upto in raw. It stops
+// for good at the first bad row, recording why in err.
+func (r *rows) advance(raw []byte, upto int) {
+	for r.err == nil && r.pass < r.last {
+		end := r.off + 1 + r.rb
+		if end > upto {
+			return
+		}
+
+		cur := raw[r.off+1 : end]
+
+		if err := unfilter(raw[r.off], cur, r.prev, r.bpp); err != nil {
+			r.err = err
+
+			return
+		}
+
+		r.d.convertRow(r.t, cur, r.yOffset+r.y*r.yStep, r.xOffset, r.xStep, r.w)
+
+		r.prev = cur
+		r.off = end
+
+		if r.y++; r.y == r.h {
+			r.nextPass()
+		}
+	}
+}
+
+// image returns the finished image.
+func (r *rows) image() image.Image {
+	t, d := r.t, r.d
 
 	if t.paletted != nil && d.maxIndex >= len(t.paletted.Palette) && d.maxIndex < cap(t.paletted.Palette) {
 		t.paletted.Palette = t.paletted.Palette[:d.maxIndex+1]
 	}
 
-	return t.img, nil
+	return t.img
+}
+
+// finish reconstructs all of raw.
+func (r *rows) finish(raw []byte) (image.Image, error) {
+	r.advance(raw, len(raw))
+
+	if r.err != nil {
+		return nil, r.err
+	}
+
+	return r.image(), nil
 }
