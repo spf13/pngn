@@ -94,8 +94,59 @@ func CompressZlib(dst, src []byte, level int) ([]byte, error) {
 
 var cpool = sync.Pool{New: func() any { return NewCompressor() }}
 
+// WindowSize is how far back in the output a DEFLATE stream may refer.
+const WindowSize = 1 << 15
+
 // DecompressZlib is [Decompressor.Decompress] over a zlib stream.
 func (d *Decompressor) DecompressZlib(dst, src []byte, limit int) ([]byte, error) {
+	d.fn = nil
+
+	return d.decompressZlib(dst, src, limit, nil)
+}
+
+// DecompressZlibFunc is [Decompressor.DecompressZlib] that hands the output to
+// fn while it is decoded, so the caller can work on it while it is still in
+// cache. fn gets all of the output so far, dst included, each time at least step
+// more bytes of it have been decoded, and once more with final set when the
+// stream has ended, before the checksum is compared.
+//
+// The decoder no longer reads the bytes of out that lie more than [WindowSize]
+// before its end, nor any of them on the final call, and the checksum has
+// already covered them, so fn may change those in place. An error from fn stops
+// decompression and is returned.
+func (d *Decompressor) DecompressZlibFunc(dst, src []byte, limit, step int, fn func(out []byte, final bool) error) ([]byte, error) {
+	if fn == nil {
+		return d.DecompressZlib(dst, src, limit)
+	}
+
+	start := len(dst)
+	sum := uint32(1)
+	done := start
+
+	d.step = max(step, 1)
+	d.emitted = start
+	d.fn = func(out []byte) error {
+		sum = Adler32(sum, out[done:])
+		done = len(out)
+
+		return fn(out, false)
+	}
+
+	defer func() { d.fn = nil }()
+
+	final := func(out []byte) (uint32, error) {
+		sum = Adler32(sum, out[done:])
+		done = len(out)
+
+		return sum, fn(out, true)
+	}
+
+	return d.decompressZlib(dst, src, limit, final)
+}
+
+// decompressZlib checks the header and trailer around decompress. final, when
+// set, gives the checksum of the whole output instead of it being computed here.
+func (d *Decompressor) decompressZlib(dst, src []byte, limit int, final func([]byte) (uint32, error)) ([]byte, error) {
 	if len(src) < 2 {
 		return dst, ErrTruncated
 	}
@@ -109,7 +160,7 @@ func (d *Decompressor) DecompressZlib(dst, src []byte, limit int) ([]byte, error
 
 	start := len(dst)
 
-	out, err := d.Decompress(dst, src[2:], limit)
+	out, err := d.decompress(dst, src[2:], limit)
 	if err != nil {
 		return out, err
 	}
@@ -119,7 +170,17 @@ func (d *Decompressor) DecompressZlib(dst, src []byte, limit int) ([]byte, error
 		return out, ErrTruncated
 	}
 
-	if got := Adler32(1, out[start:]); got != binary.BigEndian.Uint32(src[end:]) {
+	var got uint32
+
+	if final != nil {
+		if got, err = final(out); err != nil {
+			return out, err
+		}
+	} else {
+		got = Adler32(1, out[start:])
+	}
+
+	if got != binary.BigEndian.Uint32(src[end:]) {
 		return out, ErrChecksum
 	}
 
@@ -144,6 +205,16 @@ func DecompressZlib(dst, src []byte, limit int) ([]byte, error) {
 	defer put(d)
 
 	return d.DecompressZlib(dst, src, limit)
+}
+
+// DecompressZlibFunc appends the decompressed form of the zlib stream src to
+// dst, handing the output to fn as it goes. See
+// [Decompressor.DecompressZlibFunc].
+func DecompressZlibFunc(dst, src []byte, limit, step int, fn func(out []byte, final bool) error) ([]byte, error) {
+	d := pool.Get().(*Decompressor)
+	defer put(d)
+
+	return d.DecompressZlibFunc(dst, src, limit, step, fn)
 }
 
 func put(d *Decompressor) {

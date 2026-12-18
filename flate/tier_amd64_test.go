@@ -29,3 +29,24 @@ func restoreTier() {
 
 // hasKernel reports whether a tier is expected to reach assembly.
 func hasKernel(tier string) bool { return tier != "scalar" }
+
+// fastLoops lists the inflate fast loops this machine can run.
+func fastLoops() []string {
+	loops := []string{"go", "asm"}
+
+	if cpuidBMI2() {
+		loops = append(loops, "bmi2")
+	}
+
+	return loops
+}
+
+func setFastLoop(name string) {
+	fastAsm = name != "go"
+	fastBMI2 = name == "bmi2"
+}
+
+func restoreFastLoop() {
+	fastAsm = true
+	fastBMI2 = cpuidBMI2()
+}

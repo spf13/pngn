@@ -283,7 +283,7 @@ func FuzzInflate(f *testing.F) {
 	f.Add([]byte("1\x01\x00\xfe\xff0"))
 
 	f.Fuzz(func(t *testing.T, src []byte) {
-		got, err := Decompress(nil, src, 1<<22)
+		got, err := decodeEachLoop(t, src, 1<<22)
 
 		// compress/flate is the oracle: when it reads a stream, so must this,
 		// and to the same bytes.

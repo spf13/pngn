@@ -15,6 +15,9 @@ TEXT ·cpuidAVX2(SB), NOSPLIT, $0-1
 	BTL  $27, CX           // OSXSAVE
 	JNC  no_avx2
 
+	BTL  $28, CX           // AVX
+	JNC  no_avx2
+
 	MOVL   $0, CX
 	XGETBV                 // XCR0 bits 1 and 2
 	ANDL   $6, AX
@@ -47,5 +50,25 @@ TEXT ·cpuidSSE41(SB), NOSPLIT, $0-1
 	RET
 
 no_sse:
+	MOVB $0, ret+0(FP)
+	RET
+
+// cpuidBMI2 reports BMI2, for SHLX, SHRX and BZHI.
+TEXT ·cpuidBMI2(SB), NOSPLIT, $0-1
+	MOVL $0, AX
+	CPUID
+	CMPL AX, $7
+	JL   no_bmi2
+
+	MOVL $7, AX
+	MOVL $0, CX
+	CPUID
+	BTL  $8, BX
+	JNC  no_bmi2
+
+	MOVB $1, ret+0(FP)
+	RET
+
+no_bmi2:
 	MOVB $0, ret+0(FP)
 	RET

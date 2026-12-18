@@ -17,6 +17,13 @@ type Decompressor struct {
 	zeros int
 	clean int
 
+	// fn, when set, is handed the output each time at least step more bytes
+	// than it has already seen have been decoded. emitted is how much of the
+	// output it has seen; it only grows, and never past len(out).
+	fn      func(out []byte) error
+	emitted int
+	step    int
+
 	litlen  [litlenEnough]uint32
 	offset  [offsetEnough]uint32
 	precode [precodeEnough]uint32
@@ -68,14 +75,37 @@ func (d *Decompressor) refillSlow() {
 	}
 }
 
+// consumed counts the input bytes used. It is computed in int64 so that a
+// source of 1<<28 bytes or more does not wrap pos*8 on a 32-bit int.
 func (d *Decompressor) consumed() int {
-	return (d.pos*8 + d.zeros*8 - int(d.nbits) + 7) / 8
+	return int((int64(d.pos)*8 + int64(d.zeros)*8 - int64(d.nbits) + 7) / 8)
 }
 
 // Decompress appends the decompressed form of the raw DEFLATE stream src to
 // dst. A limit above zero bounds the output and stops with [ErrLimit]. Whatever
 // was decoded is returned even when the error is not nil.
 func (d *Decompressor) Decompress(dst, src []byte, limit int) ([]byte, error) {
+	d.fn = nil
+
+	return d.decompress(dst, src, limit)
+}
+
+// flush hands out to fn and records how much of the output it has seen.
+func (d *Decompressor) flush(out []byte) error {
+	d.emitted = len(out)
+
+	return d.fn(out)
+}
+
+// due reports whether fn is owed output n bytes long. It compares lengths by
+// subtraction, which stays in [0, n] because emitted never passes n, so no sum
+// can overflow even on a 32-bit int or with step at math.MaxInt, where
+// emitted+step would.
+func (d *Decompressor) due(n int) bool {
+	return d.fn != nil && n-d.emitted >= d.step
+}
+
+func (d *Decompressor) decompress(dst, src []byte, limit int) ([]byte, error) {
 	d.src = src
 	d.pos = 0
 	d.bits = 0
@@ -86,6 +116,12 @@ func (d *Decompressor) Decompress(dst, src []byte, limit int) ([]byte, error) {
 	out := dst
 
 	for {
+		if d.due(len(out)) {
+			if err := d.flush(out); err != nil {
+				return out, err
+			}
+		}
+
 		d.refill()
 		d.mark(len(out))
 
@@ -285,8 +321,8 @@ func (d *Decompressor) dynamic() error {
 }
 
 // fastSlack is the most one fast iteration writes, a longest match rounded up
-// to a whole word plus three literals.
-const fastSlack = maxMatch + 8 + 3
+// to a whole sixteen byte block plus three literals.
+const fastSlack = maxMatch + 16 + 3
 
 // wordCopyMax is the longest match copied a word at a time; past it the call to
 // memmove is cheaper than the loop.
@@ -306,45 +342,85 @@ func (d *Decompressor) fast(out []byte, litlen *[litlenEnough]uint32, offset *[o
 		end = limit - fastSlack
 	}
 
-	d.refill()
-	e := litlen[d.bits&litlenMask]
+	// Stop where fn is next due, without emitting step past it, so it keeps
+	// seeing step sized pieces. The comparison adds nothing that can overflow:
+	// past the due point emitted+step is at or past end anyway.
+	if d.fn != nil && d.step < end-d.emitted {
+		end = d.emitted + d.step
+	}
 
-	for n <= end && d.pos+8 <= len(d.src) {
+	// The bit buffer lives in locals for the loop so that it stays in
+	// registers, and is written back on every way out. The loop runs only while
+	// eight bytes of input remain, so its refill needs no slow path.
+	src := d.src
+	pos := d.pos
+	bits := d.bits
+	nbits := d.nbits
+
+	if pos+8 > len(src) {
+		return buf[:n], false, nil
+	}
+
+	if fastAsm {
+		var status int
+
+		n, pos, bits, nbits, status = inflateFastKernel(buf, n, end, src, pos, bits, nbits, litlen, offset)
+		d.pos, d.bits, d.nbits = pos, bits, nbits
+
+		switch status {
+		case 1:
+			return buf[:n], true, nil
+		case 2:
+			return buf[:n], false, ErrCorrupt
+		}
+
+		return buf[:n], false, nil
+	}
+
+	bits |= binary.LittleEndian.Uint64(src[pos:]) << (nbits & 63)
+	pos += int(63-nbits) >> 3
+	nbits |= 56
+
+	e := litlen[bits&litlenMask]
+
+	for n <= end && pos+8 <= len(src) {
 		nb := entryBits(e)
 
 		if entryOp(e) == opSubtable {
-			sub := (d.bits >> litlenBits) & (1<<entryExtra(e) - 1)
+			sub := (bits >> litlenBits) & (1<<entryExtra(e) - 1)
 			e = litlen[entryVal(e)+uint32(sub)]
 			nb = litlenBits + entryBits(e)
 		}
 
-		d.bits >>= nb
-		d.nbits -= nb
+		bits >>= nb & 63
+		nbits -= nb
 
 		switch entryOp(e) {
 		case opLiteral:
 			lit := byte(entryVal(e))
-			e = litlen[d.bits&litlenMask]
+			e = litlen[bits&litlenMask]
 
 			if entryOp(e) == opLiteral {
 				buf[n] = lit
 				n++
 				lit = byte(entryVal(e))
-				d.bits >>= entryBits(e)
-				d.nbits -= entryBits(e)
-				e = litlen[d.bits&litlenMask]
+				bits >>= entryBits(e) & 63
+				nbits -= entryBits(e)
+				e = litlen[bits&litlenMask]
 
 				if entryOp(e) == opLiteral {
 					buf[n] = lit
 					n++
 					lit = byte(entryVal(e))
-					d.bits >>= entryBits(e)
-					d.nbits -= entryBits(e)
-					e = litlen[d.bits&litlenMask]
+					bits >>= entryBits(e) & 63
+					nbits -= entryBits(e)
+					e = litlen[bits&litlenMask]
 				}
 			}
 
-			d.refill()
+			bits |= binary.LittleEndian.Uint64(src[pos:]) << (nbits & 63)
+			pos += int(63-nbits) >> 3
+			nbits |= 56
 
 			buf[n] = lit
 			n++
@@ -352,6 +428,8 @@ func (d *Decompressor) fast(out []byte, litlen *[litlenEnough]uint32, offset *[o
 			continue
 
 		case opEOB:
+			d.pos, d.bits, d.nbits = pos, bits, nbits
+
 			return buf[:n], true, nil
 
 		case opBase:
@@ -363,22 +441,22 @@ func (d *Decompressor) fast(out []byte, litlen *[litlenEnough]uint32, offset *[o
 		length := int(entryVal(e))
 
 		if x := entryExtra(e); x != 0 {
-			length += int(d.bits & (1<<x - 1))
-			d.bits >>= x
-			d.nbits -= x
+			length += int(bits & (1<<x - 1))
+			bits >>= x & 63
+			nbits -= x
 		}
 
-		de := offset[d.bits&offsetMask]
+		de := offset[bits&offsetMask]
 		nb = entryBits(de)
 
 		if entryOp(de) == opSubtable {
-			sub := (d.bits >> offsetBits) & (1<<entryExtra(de) - 1)
+			sub := (bits >> offsetBits) & (1<<entryExtra(de) - 1)
 			de = offset[entryVal(de)+uint32(sub)]
 			nb = offsetBits + entryBits(de)
 		}
 
-		d.bits >>= nb
-		d.nbits -= nb
+		bits >>= nb & 63
+		nbits -= nb
 
 		if entryOp(de) != opBase {
 			return buf[:n], false, ErrCorrupt
@@ -387,17 +465,20 @@ func (d *Decompressor) fast(out []byte, litlen *[litlenEnough]uint32, offset *[o
 		dist := int(entryVal(de))
 
 		if x := entryExtra(de); x != 0 {
-			dist += int(d.bits & (1<<x - 1))
-			d.bits >>= x
-			d.nbits -= x
+			dist += int(bits & (1<<x - 1))
+			bits >>= x & 63
+			nbits -= x
 		}
 
 		if dist > n {
 			return buf[:n], false, ErrCorrupt
 		}
 
-		d.refill()
-		e = litlen[d.bits&litlenMask]
+		bits |= binary.LittleEndian.Uint64(src[pos:]) << (nbits & 63)
+		pos += int(63-nbits) >> 3
+		nbits |= 56
+
+		e = litlen[bits&litlenMask]
 
 		if dist >= 8 && length <= wordCopyMax {
 			for i := 0; i < length; i += 8 {
@@ -412,11 +493,19 @@ func (d *Decompressor) fast(out []byte, litlen *[litlenEnough]uint32, offset *[o
 		n += length
 	}
 
+	d.pos, d.bits, d.nbits = pos, bits, nbits
+
 	return buf[:n], false, nil
 }
 
 func (d *Decompressor) block(out []byte, litlen *[litlenEnough]uint32, offset *[offsetEnough]uint32, limit int) ([]byte, error) {
 	for {
+		if d.due(len(out)) {
+			if err := d.flush(out); err != nil {
+				return out, err
+			}
+		}
+
 		if d.pos+8 <= len(d.src) && (limit <= 0 || len(out)+fastSlack <= limit) {
 			var done bool
 			var err error

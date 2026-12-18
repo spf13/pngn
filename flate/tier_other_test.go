@@ -10,3 +10,9 @@ func setTier(string) {}
 func restoreTier() {}
 
 func hasKernel(string) bool { return true }
+
+func fastLoops() []string { return []string{"go"} }
+
+func setFastLoop(string) {}
+
+func restoreFastLoop() {}
