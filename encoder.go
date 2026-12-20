@@ -8,7 +8,7 @@ import (
 	"image/color"
 	"io"
 
-	"github.com/gen2brain/pngn/flate"
+	"github.com/spf13/pngn/flate"
 )
 
 // CompressionLevel is the DEFLATE level an image is written at.

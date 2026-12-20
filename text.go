@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/gen2brain/pngn/flate"
+	"github.com/spf13/pngn/flate"
 )
 
 const maxKeyword = 79

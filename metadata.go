@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/gen2brain/pngn/flate"
+	"github.com/spf13/pngn/flate"
 )
 
 // maxProfile bounds what a compressed chunk may expand to.

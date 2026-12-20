@@ -10,7 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/gen2brain/pngn/flate"
+	"github.com/spf13/pngn/flate"
 )
 
 const (

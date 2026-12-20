@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gen2brain/pngn/flate"
+	"github.com/spf13/pngn/flate"
 )
 
 // benchFiles names the corpus files the decode benchmarks run over.
