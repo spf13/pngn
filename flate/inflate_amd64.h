@@ -38,6 +38,9 @@ literal:
 	MOVQ R8, AX
 	ANDQ $0x7ff, AX
 	MOVL (R14)(AX*4), AX
+
+lit_have:
+	// BX holds a literal to store and AX the entry that follows it.
 	TESTL $0xf000, AX
 	JNE   lit_store
 
@@ -92,17 +95,16 @@ not_literal:
 	TESTL DX, DX
 	JNE  litlen_root
 
-	// A literal from a subtable: store it and go round again.
+	// A literal from a subtable goes through the same bundling as one from
+	// the root, so that the two forms of the loop stop at the same symbol
+	// when the input runs out.
 	MOVL AX, BX
 	SHRL $16, BX
 	DROP(AX)
-	REFILL
-	MOVB BX, (DI)(R11*1)
-	INCQ R11
 	MOVQ R8, AX
 	ANDQ $0x7ff, AX
 	MOVL (R14)(AX*4), AX
-	JMP  loop
+	JMP  lit_have
 
 litlen_root:
 	DROP(AX)

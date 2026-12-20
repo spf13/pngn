@@ -8,6 +8,7 @@ import (
 	"io"
 	"runtime"
 	"sync"
+	"sync/atomic"
 
 	"github.com/gen2brain/pngn/flate"
 )
@@ -592,6 +593,11 @@ const streamStep = 64 << 10
 // goroutine while the first one inflates.
 const workerMin = 1 << 20
 
+// decompressStream inflates the image data and hands the rows to be
+// reconstructed as it goes. Tests replace it to watch what the decoder asks of
+// the inflater.
+var decompressStream = flate.DecompressZlibFunc
+
 // pixels inflates the image data and reconstructs it into an image. Rows are
 // reconstructed as soon as the inflater is done reading them, on a second
 // goroutine when there is a spare processor and enough data.
@@ -619,6 +625,7 @@ func (d *decoder) pixels(idat []byte) (image.Image, error) {
 
 	var work chan span
 	var done chan struct{}
+	var bad atomic.Pointer[error]
 
 	if size >= workerMin && runtime.GOMAXPROCS(0) > 1 {
 		work = make(chan span, 16)
@@ -629,11 +636,21 @@ func (d *decoder) pixels(idat []byte) (image.Image, error) {
 
 			for s := range work {
 				r.advance(s.out, s.upto)
+
+				// r.err is published through bad, which the inflater checks
+				// before it hands over the next span, so a bad row stops the
+				// inflate instead of letting it decode the rest of the image.
+				// The copy keeps the publisher off the field, which advance
+				// writes.
+				if r.err != nil {
+					err := r.err
+					bad.Store(&err)
+				}
 			}
 		}()
 	}
 
-	raw, err := flate.DecompressZlibFunc(buf[:0], idat, size, streamStep, func(out []byte, final bool) error {
+	raw, err := decompressStream(buf[:0], idat, size, streamStep, func(out []byte, final bool) error {
 		upto := len(out) - flate.WindowSize
 		if final {
 			upto = len(out)
@@ -641,16 +658,30 @@ func (d *decoder) pixels(idat []byte) (image.Image, error) {
 
 		if work != nil {
 			work <- span{out, upto}
-		} else {
-			r.advance(out, upto)
+
+			// The worker may have found the row in that span bad; its error is
+			// the one to report, and it ends the inflate here.
+			if p := bad.Load(); p != nil {
+				return *p
+			}
+
+			return nil
 		}
 
-		return nil
+		r.advance(out, upto)
+
+		return r.err
 	})
 
 	if work != nil {
 		close(work)
 		<-done
+	}
+
+	// A row error ends the inflate, so it is reported before the errors that
+	// would have come after it if the whole stream had been decoded.
+	if r.err != nil {
+		return nil, r.err
 	}
 
 	if err != nil {
@@ -663,10 +694,6 @@ func (d *decoder) pixels(idat []byte) (image.Image, error) {
 
 	if len(raw) != size {
 		return nil, invalid("not enough pixel data")
-	}
-
-	if r.err != nil {
-		return nil, r.err
 	}
 
 	return r.image(), nil
